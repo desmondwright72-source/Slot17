@@ -67,7 +67,7 @@ class LinkTracker {
         if (m.boot in retired || end - begin > 4) return Acceptance.REFUSED
         val current = frame
         val floor = if (current != null && clockReady(end)) elapsed(current, end) else 0.0
-        clock = ClockSync(m.boot, m.serverMono - begin, end)
+        clock = better(clock, m.boot, m.serverMono, begin, end)
         lastRoundTrip = end - begin
         if (current != null && current.message.boot == m.boot) {
             current.ageFloor = floor
@@ -109,9 +109,12 @@ class LinkTracker {
         !authFailed && clockReady(now) && frame != null && sinceRx(now) <= LINK_LOST &&
             carAge(now) <= CAR_STALE && detectorActive
 
-    /** Matches stay waiting only for the very first clock sample. Anything else discards them. */
+    /**
+     * Matches stay waiting only for a clock sample: the first, or a new one after a gap that outlasted the last.
+     * Anything else discards them.
+     */
     fun mayHoldMatches(now: Double): Boolean =
-        clock == null && !authFailed && sinceRx(now) <= LINK_LOST && detectorActive
+        !clockReady(now) && !authFailed && sinceRx(now) <= LINK_LOST && detectorActive
 
     companion object {
         const val LINK_LOST = 6.0
@@ -119,6 +122,37 @@ class LinkTracker {
         const val CLOCK_TTL = 30.0
         const val CLOCK_REFRESH = 10.0
         const val REOPEN_AFTER = 9.0
+
+        /**
+         * The server sends something at least every 2 s. After this long without, the phone asks over a new
+         * connection, at most every HEDGE_EVERY: after a gap in coverage the old one can stay silent for seconds.
+         */
+        const val HEDGE_AFTER = 2.5
+        const val HEDGE_EVERY = 2.0
+        /** Such a request gives up soon: one sent during the gap itself may never be answered, and holds up the next. */
+        const val HEDGE_TIMEOUT_S = 2
+
+        fun hedge(silent: Double, sinceProbe: Double): Boolean = silent > HEDGE_AFTER && sinceProbe >= HEDGE_EVERY
+
+        /**
+         * Whether to open another stream, the server having answered around this one. Each stream in a row that brought
+         * nothing gets longer, so a slow link, or a server with no stream left, is not asked every 2 s for good.
+         */
+        fun mayReopen(silent: Double, sinceOpen: Double, emptyOpens: Int): Boolean =
+            silent > HEDGE_AFTER && (emptyOpens == 0 || sinceOpen >= minOf(20.0, HEDGE_AFTER * Math.pow(2.0, emptyOpens - 1.0)))
+
+        /**
+         * The tighter of two upper bounds: the one in use, plus 1 ms/s for drift, and the new sample's. Until
+         * 1.12.4 the newest always won, so one slow request made everything look up to 4 s older than it was. The
+         * old bound goes when it is below what the new sample proves possible: one of the clocks then stood still.
+         */
+        fun better(old: ClockSync?, boot: String, serverMono: Double, begin: Double, end: Double): ClockSync {
+            val fresh = ClockSync(boot, serverMono - begin, end)
+            if (old == null || old.boot != boot || end < old.at || end - old.at > CLOCK_TTL) return fresh
+            val aged = old.upper + (end - old.at) * 0.001
+            return if (aged < fresh.upper && aged >= serverMono - end) ClockSync(boot, aged, end) else fresh
+        }
+
         const val CLEAR_AFTER = 20.0
 
         /**

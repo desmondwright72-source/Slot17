@@ -30,6 +30,18 @@ final class LinkTracker {
     static let clockTTL = 30.0
     static let clockRefresh = 10.0
     static let reopenAfter = 9.0
+    /// The server sends something at least every 2 s. After this long without, the phone asks over a new
+    /// connection, at most every `hedgeEvery`: after a gap in coverage the old one can stay silent for seconds.
+    static let hedgeAfter = 2.5
+    static let hedgeEvery = 2.0
+    /// Such a request gives up soon: one sent during the gap itself may never be answered, and holds up the next.
+    static let hedgeTimeout = 2.5
+    static func hedge(silent: Double, sinceProbe: Double) -> Bool { silent > hedgeAfter && sinceProbe >= hedgeEvery }
+    /// Whether to open another stream, the server having answered around this one. Each stream in a row that brought
+    /// nothing gets longer, so a slow link, or a server with no stream left, is not asked every 2 s for good.
+    static func mayReopen(silent: Double, sinceOpen: Double, emptyOpens: Int) -> Bool {
+        silent > hedgeAfter && (emptyOpens == 0 || sinceOpen >= min(20, hedgeAfter * pow(2, Double(emptyOpens - 1))))
+    }
     static let clearAfter = 20.0
     /// Bluetooth's data goes first, for the meters and the Live Activity, while it is at most this old: it comes
     /// straight from the car computer, so the server's copy of the same data can only be later. Past this (a
@@ -89,13 +101,23 @@ final class LinkTracker {
     func applyProbe(_ m: ServerMessage, begin: Double, end: Double) -> Acceptance {
         guard !retired.contains(m.boot), end - begin <= 4 else { return .refused }
         let floor = (frame != nil && clockReady(end)) ? elapsed(frame!, end) : 0
-        clock = ClockSync(boot: m.boot, upper: m.serverMono - begin, at: end)
+        clock = Self.better(clock, boot: m.boot, serverMono: m.serverMono, begin: begin, end: end)
         lastRoundTrip = end - begin
         if let f = frame, f.message.boot == m.boot {
             f.ageFloor = floor
             f.acceptedAt = end
         }
         return accept(m, now: end)
+    }
+
+    /// The tighter of two upper bounds: the one in use, plus 1 ms/s for drift, and the new sample's. Until 1.10.4
+    /// the newest always won, so one slow request made everything look up to 4 s older than it was. The old bound
+    /// goes when it is below what the new sample proves possible: one of the clocks then stood still.
+    static func better(_ old: ClockSync?, boot: String, serverMono: Double, begin: Double, end: Double) -> ClockSync {
+        let fresh = ClockSync(boot: boot, upper: serverMono - begin, at: end)
+        guard let old, old.boot == boot, end >= old.at, end - old.at <= clockTTL else { return fresh }
+        let aged = old.upper + (end - old.at) * 0.001
+        return aged < fresh.upper && aged >= serverMono - end ? ClockSync(boot: boot, upper: aged, at: end) : fresh
     }
 
     func clockReady(_ now: Double) -> Bool {
@@ -133,8 +155,9 @@ final class LinkTracker {
             && carAge(now) <= Self.carStale && detectorActive
     }
 
-    /// Matches stay waiting only for the very first clock sample. Anything else discards them.
+    /// Matches stay waiting only for a clock sample: the first, or a new one after a gap that outlasted the last.
+    /// Anything else discards them.
     func mayHoldMatches(_ now: Double) -> Bool {
-        clock == nil && !authFailed && sinceRx(now) <= Self.linkLost && detectorActive
+        !clockReady(now) && !authFailed && sinceRx(now) <= Self.linkLost && detectorActive
     }
 }

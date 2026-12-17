@@ -85,6 +85,7 @@ class BluetoothTest {
             assertEquals(e.num("strength_db"), row.strength)
             assertEquals(e["age_s"]!!.jsonPrimitive.double, row.age, 1e-9)
             assertEquals(e["rule"]?.jsonPrimitive?.contentOrNullSafe(), row.rule)
+            assertEquals(e["call"]!!.jsonPrimitive.content.toBoolean(), row.call)
         }
     }
 

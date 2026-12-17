@@ -57,10 +57,11 @@ Nothing sounds below the chime level, or if the signal reaches the phone over 10
 - Unsent sightings are retried until the Pi answers.
 
 ### Tile (Live Activity, Lock Screen, Dynamic Island, CarPlay Dashboard)
-- Shows channel, dB, age, last beep, a meter and a large icon for the signal's level. The icon follows the level only: a bell can show during mute or a cooldown, when no sound played.
+- Shows channel, dB, age, last beep, a meter and a large icon for the signal's level. A bell means a sound played for this signal (app 1.10.3); a crossed-out speaker means it stayed silent.
+- After a beep it keeps that channel and strength for 10 s, also when a weaker burst follows. The meters in both apps and the web page do the same.
 - Clocks count up on the device by themselves.
-- Is set to say "Not updating" if no update arrives for 45 s. That is a setting, not a promise that CarPlay redraws on time.
-- New beeps, problems, STRONG and sightings are sent immediately; other changes wait up to 10 s.
+- Is set to say "Not updating" if no update arrives for 130 s. That is a setting, not a promise that CarPlay redraws on time.
+- New beeps, problems, a step up to red or STRONG and sightings are sent immediately; other changes wait up to 15 s, because iOS slows the updates down after about 240 on one drive.
 - A tiny `R` number counts updates, for comparing a photo with the log.
 - It cannot have buttons: Apple does not allow that on CarPlay.
 

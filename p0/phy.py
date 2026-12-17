@@ -320,6 +320,34 @@ def inspect_burst(bb, fs, start=0, stop=None):
     return best
 
 
+# A strong burst that fades for a moment gets an envelope that is too short: the threshold sits between the quiet level
+# and the peak, and what dips under it is cut off. The training word then isn't where its middle says it is. So when
+# nothing matched, a burst that stands out clearly gets a second look at the lengths the standard gives (9.4.4.3.2
+# and 9.4.4.3.3: 103 and 231 symbols), held at either end of what was found. The rules for a match stay the same.
+RETRY_MIN_DB = 10.0
+RETRY_MAX = 4
+FULL_S = {"cub": 5.8e-3, "nub": 12.9e-3}
+
+
+def second_look(bb, fs, pairs):
+    """Up to RETRY_MAX (start, stop) to examine when none of `pairs` matched, strongest burst first."""
+    if not len(bb):
+        return []
+    p = np.convolve(np.abs(bb) ** 2, np.ones(max(1, int(0.0005 * fs))) / max(1, int(0.0005 * fs)), "same")
+    quiet = float(np.percentile(p, 10))
+    out = []
+    for a, b in sorted(pairs, key=lambda ab: -float(p[int(ab[0]):int(ab[1])].max(initial=0.0))):
+        a, b = int(a), int(b)
+        if b <= a or p[a:b].max() < quiet * 10 ** (RETRY_MIN_DB / 10):
+            continue
+        for full in FULL_S.values():
+            n = int(full * fs)
+            if b - a >= n - int(0.0004 * fs) or b - a < (0.35 * n if full < 0.009 else 0.6 * n):
+                continue
+            out += [(a, a + n), (b - n, b)]
+    return [(a, b) for a, b in out if a >= 0 and b <= len(bb)][:RETRY_MAX]
+
+
 def analyse(bb, fs, starts, stops, max_bursts=12):
     """Inspect a bounded, time-distributed selection of individual bursts."""
     pairs = []
@@ -336,6 +364,13 @@ def analyse(bb, fs, starts, stops, max_bursts=12):
         indices = np.unique(np.linspace(0, len(pairs) - 1, max_bursts, dtype=int))
         pairs = [pairs[i] for i in indices]
     evidence = [inspect_burst(bb, fs, a, b) for a, b in pairs]
+    if RETRY_MAX and not any(e["accepted"] for e in evidence):
+        for a, b in second_look(bb, fs, pairs):
+            e = inspect_burst(bb, fs, a, b)
+            if e["accepted"]:
+                e["second_look"] = True
+                evidence.append(e)
+                break
     matches = [e for e in evidence if e["accepted"]]
     return {"accepted": bool(matches), "matched_bursts": len(matches),
             "nub_training_matches": sum(bool(e.get('nub_training_match')) for e in evidence),

@@ -178,7 +178,7 @@ struct AlertDecision: Equatable {
 /// cannot play now is dropped, never queued to play late.
 final class AlertEngine {
     private static let seenLimit = 400
-    private static let waitingLimit = 20
+    private static let waitingLimit = 120      // as many as the server keeps for a phone that missed some
 
     /// A match not yet decided. `receivedAt` is set for one that came over Bluetooth: its age counts from then.
     struct Waiting {
@@ -248,13 +248,16 @@ final class AlertEngine {
             if !c.mayHold { waiting.removeAll() }
             return []
         }
+        // A server match without a clock sample has no age yet. With Bluetooth live it must not be decided on that.
+        let untimed = waiting.filter { !c.age($0).isFinite }
+        waiting.removeAll { !c.age($0).isFinite }
         // Urgent first: an ordinary chime in the same push must not use up the 1 s gap.
         let batch = waiting.enumerated().sorted { a, b in
             let ua = isUrgent(a.element.match.strength, c.settings)
             let ub = isUrgent(b.element.match.strength, c.settings)
             return ua == ub ? a.offset < b.offset : ua
         }.map(\.element)
-        waiting.removeAll()
+        waiting = c.mayHold ? untimed : []
         return batch.map { decide($0, c) }
     }
 

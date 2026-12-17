@@ -9,6 +9,7 @@ import numpy as np
 
 import confirmation
 import diagnostics
+import pulse
 import rfhealth
 from channelize import channelise
 from detect import detect
@@ -176,12 +177,14 @@ def evaluate_candidates(iq, hits, ctx, deadline, window, on_final=None):
     """
     state = {}
     st = ctx.stats
+    matched = set()                 # a proposal on a channel that has its match already adds nothing
     for h in hits:
         regions = confirmation.intervals(h, ctx.fs, len(iq))
         # Regions away from a broadband moment come first within a flagged candidate.
         shared = set(h.get("coincident_burst_starts_s") or ()) if h.get("coincident_channels") else set()
         starts = [a for a, _ in confirmation.burst_pairs(h)]
-        order = sorted(range(len(regions)), key=lambda i: starts[i] in shared)
+        level = confirmation.peaks(h)
+        order = sorted(range(len(regions)), key=lambda i: (starts[i] in shared, -level.get(starts[i], 0.0)))
         clean = sum(starts[i] not in shared for i in order)
         state[id(h)] = {"parts": [], "available": len(regions), "reports": [], "order": order, "clean": clean}
         # An envelope longer than four slots yields no region at all. That is a
@@ -228,6 +231,8 @@ def evaluate_candidates(iq, hits, ctx, deadline, window, on_final=None):
                     limit = row['clean'] if tier == 1 else row['available']
                     if h.get("confirmed") or row.get("error") or position >= limit:
                         continue
+                    if h.get("proposed") and h["tetra_channel"] in matched:
+                        continue
                     batch.append((h, row, position, row['order'][position]))
                 if not batch or time.monotonic() >= deadline:
                     continue
@@ -245,6 +250,10 @@ def evaluate_candidates(iq, hits, ctx, deadline, window, on_final=None):
                         row['error'] = True
                         st.confirm_errors += 1
                         continue
+                    if h.get("confirmed"):
+                        if h["tetra_channel"] in matched:
+                            h["confirmed"] = False
+                        matched.add(h["tetra_channel"])
                     row['parts'].append(result)
                     row['reports'].append(h['confirm'])
                     row['clean_tested'] = row.get('clean_tested', 0) + (position < row['clean'])
@@ -277,6 +286,8 @@ def _finish_candidate(h, row, ctx):
                                   or (row['available'] > 0 and tested == row['available'])}
     # The count that matters: a burst at a moment of its own that nobody looked at. The
     # rest of `unchecked` is the broadband moment itself, seen on about 180 channels.
+    if h.get('proposed') and not h.get('confirmed'):
+        return None
     if (row['clean'] and not row.get('clean_tested') and not h.get('confirmed')
             and not row.get('error') and getattr(ctx, 'confirm', True)):
         st.unchecked_own_burst = getattr(st, 'unchecked_own_burst', 0) + 1
@@ -343,7 +354,8 @@ def process_window(iq, ring, read_end, w_now, ctx, t_abs_s=0.0):
     # can promote these to an alert; frame repetition is supporting metadata.
     hits = detect(ch, threshold_db=ctx.threshold_db, downlink_channels=ctx.dl,
                   require_periodic=False, history=getattr(ctx, "history", None), t_abs_s=t_abs_s,
-                  own=getattr(ctx, "own_s", None))
+                  own=getattr(ctx, "own_s", None),
+                  propose=not (pair or getattr(ctx, "slow", None)))    # a Raspberry Pi 4 needs the time itself
     if getattr(ctx, "history", None) is not None:
         ctx.history.prune(t_abs_s + ch.duration_s)
     if len(hits) >= WHOLE_BAND_CANDIDATES:
@@ -374,7 +386,8 @@ def process_window(iq, ring, read_end, w_now, ctx, t_abs_s=0.0):
 
     def recent(h):
         return t_abs_s - ctx.last_match_s.get(h["tetra_channel"], -1e30) <= RECENT_MATCH_S
-    hits.sort(key=lambda h: (not recent(h), ctx.last_confirmed_attempt.get(h["tetra_channel"], -1),
+    hits.sort(key=lambda h: (not recent(h), bool(h.get("proposed")) + 2 * bool(h.get("in_wide_blocks")),
+                            ctx.last_confirmed_attempt.get(h["tetra_channel"], -1),
                             bool(h.get("coincident_channels")), -h["peak_snr_db"]))
     # Real time is set by how far each window moves on, not by its length: overlapping windows
     # hold more samples than they add.
@@ -393,7 +406,15 @@ def process_window(iq, ring, read_end, w_now, ctx, t_abs_s=0.0):
                 floors_cache.append(None)
         return floors_cache[0]
 
+    residual_hz = known_residual_hz(ctx)
+
     def finish(h, recording):
+        if h.get('confirmed') and off_channel(h, residual_hz):
+            h['confirmed'], h['off_channel'] = False, True
+        if h.get('confirmed') and not owned_match(h, ctx, t_abs_s):
+            h['confirmed'] = False
+        if h.get('proposed') and not h.get('confirmed'):
+            return
         if h.get('confirmed'):
             ctx.last_match_s[h['tetra_channel']] = t_abs_s
         _finish_event(h, recording, ch, floors() if h.get('confirmed') else None, ctx, writer,
@@ -406,9 +427,17 @@ def process_window(iq, ring, read_end, w_now, ctx, t_abs_s=0.0):
         finish(h, recording)
 
     recordings = evaluate_candidates(iq, hits, ctx, deadline, window, on_final=on_final)
+    # A proposal that wasn't recognised is no candidate: it isn't counted, recorded or kept.
+    hits = [h for h in hits if h.get("confirmed") or not h.get("proposed")]
     for h in hits:
         if id(h) not in early:
             finish(h, recordings.get(id(h)))
+
+    try:
+        find_pulses(iq, ch, hits, ctx, residual_hz, window_id, t_abs_s)
+    except Exception as exc:                  # noqa: BLE001 - an extra must never cost a window its matches
+        st.telemetry_errors += 1
+        st.last_telemetry_error = f'pulse: {type(exc).__name__}: {exc}'[:240]
 
     # One shared full-band window for every candidate not reached in time. This
     # closes the old late-hit snippet loss without repeating a 144 MB write.
@@ -466,6 +495,68 @@ def process_window(iq, ring, read_end, w_now, ctx, t_abs_s=0.0):
     st.last_sample_end = read_end
     st.stage = "waiting"
 
+
+
+# With the receiver's frequency known, a real burst sits within a few hundred Hz of its channel; a "match" further out
+# than this is a mirror image or chance (2 of 18,891 on our drives, both about 3.2 kHz out).
+OFF_CHANNEL_HZ = 1500.0
+
+
+def owned_match(h, ctx, t_abs_s):
+    """False for a proposal whose burst belongs to a neighbouring window, or was counted already: the windows
+    overlap, and a proposal's own interval says too little about where its burst really starts."""
+    channel, at = h["tetra_channel"], (h.get("matched_burst") or {}).get("start_s")
+    if at is None:
+        return not h.get("proposed")
+    seen = ctx.__dict__.setdefault("last_match_start_s", {})
+    if h.get("proposed"):
+        own = getattr(ctx, "own_s", None)
+        if own is not None and not own[0] <= at < own[1]:
+            return False
+        if abs(t_abs_s + at - seen.get(channel, -1e30)) < 0.005:
+            return False
+    seen[channel] = t_abs_s + at
+    return True
+
+
+def known_residual_hz(ctx):
+    """How far signals still sit from where the session's correction puts them, or None while the receiver's
+    frequency isn't known: no correction learned or measured yet, and too few matches this session to tell."""
+    learner = getattr(ctx, "autocal", None)
+    estimate = learner.estimate() if learner is not None else None
+    if estimate is not None:
+        return float(estimate["residual_hz"])
+    return 0.0 if getattr(ctx, "correction_source", None) in ("learned", "hand") else None
+
+
+def off_channel(h, residual_hz):
+    """True for a match whose carrier is too far from its channel to be a radio on it."""
+    at = (h.get("matched_burst") or {}).get("residual_offset_hz")
+    return (residual_hz is not None and isinstance(at, (int, float)) and not isinstance(at, bool)
+            and abs(at - residual_hz) > OFF_CHANNEL_HZ)
+
+
+def find_pulses(iq, ch, hits, ctx, residual_hz, window_id, t_abs_s):
+    """The window's linearisation pulses (pulse.py), each as its own event. Never a match: not counted as one,
+    not alerted on, not used for the frequency correction."""
+    if residual_hz is None or len(hits) >= WHOLE_BAND_CANDIDATES:
+        return
+    st = ctx.stats
+    matched = {h["tetra_channel"] for h in hits if h.get("confirmed")}
+    anchor = getattr(st, "capture_start_mono", None)
+    utc_start = getattr(ctx, "window_start_utc", ctx.t_start + t_abs_s)
+    for p in pulse.find(iq, ch, ctx.fs, ctx.centre * 1e6, residual_hz, own=getattr(ctx, "own_s", None)):
+        if p["tetra_channel"] in matched:
+            continue
+        st.pulses = getattr(st, "pulses", 0) + 1
+        stamp = utc_start + p["start_s"]
+        emit(ctx, {"schema_version": 1, "event_type": "pulse", "window_id": window_id,
+                   "event_id": f"{window_id}-p{p['tetra_channel']}", "tetra_channel": p["tetra_channel"],
+                   "frequency_hz": p["frequency_hz"], "peak_snr_db": p["level_db"], "strength_reliable": True,
+                   "width_ms": p["width_ms"], "tone_hz": p["tone_hz"], "purity": p["purity"],
+                   "utc": dt.datetime.fromtimestamp(stamp, dt.timezone.utc).isoformat(timespec="milliseconds"),
+                   "elapsed_s": round(t_abs_s + p["start_s"], 4),
+                   "burst_mono": anchor + t_abs_s + p["start_s"] if anchor is not None else None})
 
 
 def _finish_event(h, recording, ch, floors, ctx, writer, window_id, sample_start, utc_start, t_abs_s):

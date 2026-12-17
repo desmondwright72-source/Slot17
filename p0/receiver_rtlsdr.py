@@ -51,6 +51,12 @@ TIMING_WINDOW_S = 5.0            # earliest arrival over this long
 ALIGN_TOL_S = 0.005              # the halves may be this far apart before one is realigned
 DRIFT_STEP_S = 0.0025            # a gap that grew less than this since the previous check crept there: a crystal's drift
 SAME_SERIAL_PPM = 3              # two sticks with one serial share a ppm when theirs are at most this far apart
+
+
+def other_serial(serial):
+    """A serial to give one of two sticks that share `serial`: 00000002, unless that is the one they share (two sticks
+    that both came as 00000002, a Pi 4 user's, 10 December 2026: the hint used to name 00000002 regardless)."""
+    return "00000003" if serial == "00000002" else "00000002"
 LOSS_S = 0.020                   # a stick this much further behind than the other has lost samples
 SILENT_S = 3.0                   # a stick without a transfer this long while the other streams has stopped
 SETTLE_S = 1.0                   # a stick's first second isn't timed: its first transfers can come in a rush
@@ -180,8 +186,8 @@ class Receiver:
                 raise ReceiverError(
                     f"both RTL-SDRs have serial {serials[0]!r}, so which is A can change from one start to the next, "
                     f"and their ppm corrections ({self.ppm[0]}, {self.ppm[1]}) are too far apart to share. Give one "
-                    "another serial, with only that one plugged in: rtl_eeprom -s 00000002, then unplug it and plug "
-                    "it back in.")
+                    f"another serial, with only that one plugged in: rtl_eeprom -s {other_serial(serials[0])}, then "
+                    "unplug it and plug it back in.")
             shared = int(round((self.ppm[0] + self.ppm[1]) / 2))
             self.ppm = (shared, shared)
         if serials[0] == serials[1] and self.bias_t[0] != self.bias_t[1]:
@@ -190,8 +196,8 @@ class Receiver:
             raise ReceiverError(
                 f"both RTL-SDRs have serial {serials[0]!r}, so which is A can change from one start to the next, and "
                 f"bias_t is on for stick {'A' if self.bias_t[0] else 'B'} only. Set \"bias_t\": true for both, or give "
-                "one another serial, with only that one plugged in: rtl_eeprom -s 00000002, then unplug it and plug "
-                "it back in.")
+                f"one another serial, with only that one plugged in: rtl_eeprom -s {other_serial(serials[0])}, then "
+                "unplug it and plug it back in.")
         room = int(ROOM_S * self.rate) * 2
         self.sticks = [Stick(label, index, strings, room) for label, (strings, index) in zip("AB", found)]
         for st, centre, ppm, bias in zip(self.sticks, self.stitcher.centres, self.ppm, self.bias_t):

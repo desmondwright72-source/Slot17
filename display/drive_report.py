@@ -151,7 +151,7 @@ def report(data, car, now=None):
         windows = s.get("windows")
         window_s = s.get("window_s") or (s.get("rf_health") or {}).get("window_duration_s")
         lines.append(f"  last session: {windows} windows" + (f" ({windows * window_s / 60:.0f} min)" if windows and window_s else "") +
-                     f", {s.get('confirmed_hits')} matches ({s.get('weak_matches', 0)} by a weak rule, {s.get('call_matches', 0)} in a call pattern), "
+                     f", {s.get('confirmed_hits')} matches ({s.get('weak_matches', 0)} by a weak rule, {s.get('call_matches', 0)} in a call pattern), {s.get('pulses', 0)} pulses of idle radios, "
                      f"{s.get('dropped_samples')} dropped samples"
                      + (f" ({s['startup_dropped_samples']} of them in the first minute, while starting)"
                         if s.get("startup_dropped_samples") else "")

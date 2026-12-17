@@ -130,9 +130,13 @@ report_sticks() {
         1) note "one RTL-SDR plugged in; the pair needs two" ;;
         *) note "$count RTL-SDRs plugged in; Slot17 uses exactly two, so unplug the others" ;;
     esac
-    if [ "$count" -ge 2 ] && [ "$(printf '%s\n' "$serials" | sort | uniq -d | grep -c .)" -gt 0 ]; then
+    local shared new_serial
+    shared="$(printf '%s\n' "$serials" | sort | uniq -d | head -n 1)"
+    if [ "$count" -ge 2 ] && [ -n "$shared" ]; then
+        new_serial=00000002
+        [ "$shared" = 00000002 ] && new_serial=00000003     # not the serial they already share
         note "two sticks share a serial, so which is A can change between power-ups. Up to 3 ppm apart they share"
-        note "one correction; further apart the detector won't start. Then change one: plug in only that one and run: rtl_eeprom -s 00000002"
+        note "one correction; further apart the detector won't start. Then change one: plug in only that one and run: rtl_eeprom -s $new_serial"
         note "(it writes to the stick, so it is yours to do), then unplug it and plug both back in."
     fi
 }

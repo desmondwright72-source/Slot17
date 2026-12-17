@@ -67,6 +67,50 @@ class LinkTrackerTest {
         assertFalse(t.live(100.6 + LinkTracker.LINK_LOST + 1), "nothing received for too long")
     }
 
+    /** One slow request used to make everything look seconds older, for the next 10 s. */
+    @Test fun aSlowTimingSampleDoesNotReplaceABetterOne() {
+        val t = LinkTracker()
+        t.applyProbe(message(seq = 1, mono = 1000.0), begin = 10.0, end = 10.1)
+        val before = t.clock!!.upper
+        t.applyProbe(message(seq = 2, mono = 1013.0), begin = 20.0, end = 23.1)        // 3 s to get there
+        assertEquals(before + 0.013, t.clock!!.upper, 1e-6)
+        assertEquals(23.1, t.clock!!.at, 1e-9, "it still counts as a fresh sample")
+        t.applyProbe(message(seq = 3, mono = 1023.0), begin = 33.0, end = 33.05)       // a quicker one tightens it
+        assertEquals(990.0, t.clock!!.upper, 1e-6)
+        // The phone's clock stood still for 60 s: the old bound would make old data look new.
+        t.applyProbe(message(seq = 4, mono = 1093.0), begin = 43.0, end = 43.1)
+        assertEquals(1050.0, t.clock!!.upper, 1e-6)
+    }
+
+    @Test fun aSilentStreamIsAskedAround() {
+        assertFalse(LinkTracker.hedge(silent = 2.2, sinceProbe = 5.0), "the server sends every 2 s")
+        assertTrue(LinkTracker.hedge(silent = 2.6, sinceProbe = 5.0))
+        assertFalse(LinkTracker.hedge(silent = 8.0, sinceProbe = 1.0), "one at a time")
+    }
+
+    @Test fun streamsThatBringNothingAreOpenedLessAndLess() {
+        assertFalse(LinkTracker.mayReopen(2.0, 60.0, 0))
+        assertTrue(LinkTracker.mayReopen(2.6, 60.0, 0), "it worked until now")
+        assertTrue(LinkTracker.mayReopen(2.6, 2.6, 1))
+        assertFalse(LinkTracker.mayReopen(4.0, 4.0, 2))
+        assertTrue(LinkTracker.mayReopen(5.1, 5.1, 2))
+        assertFalse(LinkTracker.mayReopen(19.0, 19.0, 9))
+        assertTrue(LinkTracker.mayReopen(20.1, 20.1, 9))
+    }
+
+    /** A gap longer than the clock sample lasts: what the stream then brings first waits for a new sample. */
+    @Test fun matchesWaitForANewSampleAfterALongGap() {
+        val t = LinkTracker()
+        t.applyProbe(message(seq = 1, mono = 1000.0), begin = 10.0, end = 10.1)
+        assertFalse(t.mayHoldMatches(11.0), "timed")
+        assertEquals(LinkTracker.Acceptance.FRESH, t.accept(message(seq = 2, mono = 1040.0), 50.0))
+        assertFalse(t.live(50.0))
+        assertTrue(t.mayHoldMatches(50.0))
+        t.applyProbe(message(seq = 2, mono = 1040.1), begin = 50.05, end = 50.15)
+        assertTrue(t.live(50.2))
+        assertFalse(t.mayHoldMatches(57.0), "nothing received for too long")
+    }
+
     /** 1.8.0: with both routes fresh, Bluetooth's data comes straight from the car computer and goes first. */
     @Test fun bluetoothGoesFirstWhileItsDataIsFresh() {
         assertTrue(LinkTracker.bluetoothFirst(true, 1.2, serverFresh = true), "both fresh")

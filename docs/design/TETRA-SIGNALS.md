@@ -94,8 +94,8 @@ assigned slot does.
 Measured on those 1,409 bursts (17 November 2026), against the standard's Table 7: CUBs
 103.9 symbols above half power (standard: 103 useful symbols), NUBs 231.1 (231); ramps of
 about 4.5 symbols (allowed: 16 up, 15 down); 99 % bandwidth 24.3 kHz (18 ksymbol/s × 1.35).
-A fifth burst type exists that we never look for: the *linearisation uplink burst* (119
-symbols of ramp and amplifier tuning, no useful payload).
+A fifth burst type has no training word at all: the *linearisation uplink burst* (119
+symbols of ramp and amplifier tuning, no useful payload). Since 1.10.0 `p0/pulse.py` finds it (§6).
 
 ### 2.3 Confirmed against our own recordings
 
@@ -106,8 +106,8 @@ analysis window:
   n=12 eleven times), two on the 1.02 s multiframe grid.
 - Burst lengths 5.5-6.3 ms, i.e. the 103-symbol CUB, never the 14.17 ms traffic slot.
 
-So the TDMA structure in the standard is directly visible in our data. What is *not*
-visible is any 4-second heartbeat (§6).
+So the TDMA structure in the standard is directly visible in our data. The bursts with a
+training word show no 4-second rhythm; the pulses of idle radios do (§6).
 
 ---
 
@@ -200,16 +200,33 @@ CUBs, and 0 of 376 control snippets were ever accepted.
 
 ## 6. The "every 4 seconds" claim
 
-Widely repeated, and **not supported by the standard**.
+**Corrected on 17 December 2026: it is true, and this section used to say it wasn't.** What comes
+every 4 seconds is not a message but the transmitter being kept in tune. A mast sets aside moments
+in which radios may linearise their amplifier (the common linearisation channel, EN 300 392-2
+§9.5.1 and §23.4.5), and an idle radio uses one every 4.08 s (72 frames of 56.67 ms). On our recordings:
+
+- one unmodulated tone, 2,250 Hz below the channel's centre (the phase step of -π/4 per symbol),
+  about 1.9 ms long at half amplitude, on one channel;
+- 229 of 229 isolated pulses on that frequency and none at the others we tried as a control, and 184
+  of 184 repeats in the predicted slot;
+- nothing in it says who sends it: like a training word, it only says that a TETRA transmitter is
+  switched on and within reach.
+
+We missed it because our search started at 4 ms and asked for a training word. Since 1.10.0 it is
+shown as a bar without a sound. It gets no sound because it would mostly add noise: with a
+beep for pulses from 55 dB, the share of 15-second moments that beep would go from 33 to 61 % around a
+sighting, but from 3 to 31 % and from 4 to 21 % in two sorts of moments without one.
+
+What this section said about bursts with a training word still holds:
 
 - What is true: in a call, a radio transmits one 14.17 ms burst per 56.67 ms frame -
   17.65 bursts/s. Our data confirms the frame grid (§2.3).
-- What is not: EN 300 392-2 has no 4-second uplink keep-alive. Registration is
+- EN 300 392-2 has no 4-second uplink *message*. Registration is
   event-driven, plus *periodic* registration whose interval the network sets through
   location-area timers (clause 16.4.2) - minutes, not seconds. one maker's own FAQ
   concedes that "emergency services do not always transmit (periodical) signals".
 - What we measure: the gap between confirmed matches on one channel ran **median 21 s,
-  minimum 0.5 s, maximum 4.5 minutes**. No metronome. (Our confirmation coverage is
+  minimum 0.5 s, maximum 4.5 minutes**. (Our confirmation coverage is
   partial, so the true spacing is somewhat shorter than that.)
 - The "×/min" on the phone page is our own 60-second counting window, not a property of
   the radio.
@@ -315,8 +332,8 @@ So: fit the ferrites and the filter for signal quality, but do not expect them t
   the air-ground-air channels is marked as one (§12).
 - **Direct mode.** Radios talking directly to each other at a traffic check are invisible
   to us, which is precisely the scenario people most want covered.
-- **Silence.** A vehicle whose radio is idle and not registering transmits nothing. No
-  detector of this class can see it.
+- **Silence.** A radio that is switched off transmits nothing. One that is idle sends only
+  the pulse of §6.
 
 ---
 

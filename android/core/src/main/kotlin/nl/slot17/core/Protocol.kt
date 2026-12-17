@@ -26,6 +26,11 @@ data class ServerMessage(
     val ops: List<OpStatus>? = null,
     /** The newest published release (server 1.2.9 and later). */
     val release: ReleaseInfo? = null,
+    /**
+     * How long the server keeps matches for a phone that missed pushes (1.9.18). An older one passes on only the
+     * newest push, so going around its stream could skip a match still underway.
+     */
+    @SerialName("recent_s") val recent: Double? = null,
 ) {
     companion object {
         fun decode(text: String): ServerMessage? =

@@ -7,7 +7,7 @@ struct LiveTilePreviewScreen: View {
 
     private func sample(_ phase: LiveTileState.Phase, ch: Int? = nil, db: Int? = nil, level: Int = 0,
                         tone: LiveTileState.Tone = .none, frequent: Bool = false, heard: Double? = nil,
-                        alert: LiveTileState.Alert? = nil) -> LiveTileState {
+                        alert: LiveTileState.Alert? = nil, beeped: Bool = true) -> LiveTileState {
         var s = LiveTileState.placeholder
         let style = model.style
         s.colours = [style.weak, style.silent, style.chime, style.strongOutline]
@@ -15,6 +15,7 @@ struct LiveTilePreviewScreen: View {
         s.phase = phase; s.channel = ch; s.strength = db; s.level = level; s.tone = tone; s.frequent = frequent
         s.heardAt = heard.map { Date().addingTimeInterval(-$0) }
         s.lastAlert = alert
+        s.beeped = beeped
         return s
     }
 
@@ -60,6 +61,7 @@ struct LiveTilePreviewScreen: View {
                         carTile(sample(.signal, ch: 154, db: 55, level: 10, tone: .strong, frequent: true, heard: 1, alert: urgentAlert))
                         carTile(airSample)
                         carTile(sample(.signal, ch: 119, db: 47, level: 9, tone: .chime, heard: 4, alert: chimeAlert))
+                        carTile(sample(.signal, ch: 119, db: 41, level: 8, tone: .chime, heard: 2, alert: chimeAlert, beeped: false))
                         carTile(sample(.signal, ch: 60, db: 15, level: 3, tone: .silent, heard: 7, alert: chimeAlert))
                         carTile(sample(.listening, alert: chimeAlert))
                         carTile(sample(.linkLost))

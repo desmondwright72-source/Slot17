@@ -36,8 +36,8 @@ Levels are in dB above that channel's own noise floor. They're signal strength, 
 |---|---|---|
 | `GET /healthz` | None | Answers 200 if the server is running |
 | `GET /` | Viewer | The web page. `/?key=VIEWER_KEY` sets the cookie |
-| `GET /api/state` | Viewer | The latest state |
-| `GET /api/stream` | Viewer | The live stream |
+| `GET /api/state` | Viewer | The latest state, with the matches of the last 12 s |
+| `GET /api/stream` | Viewer | The live stream: something at least every 2 s; each message has the matches since the one before |
 | `POST /api/command` | Viewer | Stop the detector |
 | `POST /api/op` | Viewer | `mark` (a sighting), `logs` (ask the Pi for its log), `poweroff`, `notify` (the Pushover switch), `doctor` (the setup check), `bluetooth` and `support` (a support package); each has a 32-hex id, so a repeat is harmless. A client offers only what the Pi lists in its `features` |
 | `POST /api/app-log`, `POST /api/pi-log` | Viewer, Pi | Store a log of up to 1 MB. The server chooses the name, and keeps at most 200 files and 100 MB of each kind |
@@ -72,7 +72,7 @@ The app reads `app-config.json` from the server when it connects, and every 5 mi
 | `warnings` | `link_lost_after_s`, `receiver_quiet_windows`, `receiver_tone_repeat_s` |
 | `marks` | `summary_window_s`: how long after a sound a mark counts for it |
 | `location` | `track_every_s` |
-| `display` | `weak_colour`, `silent_colour`, `chime_colour`, `strong_outline_colour`, `strong_badge`, `frequent_text`, `pulse_on_new_strong`, `tile_gap_s`, `floor_quiet_db` (the noise floor with the antenna hearing nothing, measured once at home) |
+| `display` | `weak_colour`, `silent_colour`, `chime_colour`, `strong_outline_colour`, `strong_badge`, `frequent_text`, `pulse_on_new_strong`, `tile_gap_s` (the Android notice; the iPhone tile never goes below 15 s), `floor_quiet_db` (the noise floor with the antenna hearing nothing, measured once at home) |
 | `sounds` | `urgent`, `chime`, `call`, `warning`, `link_lost`: a recipe or `{"wav": "name.wav"}`. Add `call` only once every phone has app 1.4.8: older apps refuse a file that names a sound they do not know |
 
 **A sound recipe:**

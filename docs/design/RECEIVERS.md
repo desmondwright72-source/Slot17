@@ -152,8 +152,9 @@ off unless `"bias_t"` turns it on for that stick, buffers reset; then `rtlsdr_re
 first. Many sticks share the factory serial 00000001; then which is A can change between starts. Up to 3 ppm apart,
 both sticks get the mean of their corrections, and calibration saves one setting for both (TCXO sticks are
 about 1 ppm apart; two measured at 0.4 and 0.6 ppm used to be saved as 0 and 1, and then every start refused).
-Further apart, the session refuses to start and says how to change a serial (`rtl_eeprom -s 00000002`, with only
-that stick plugged in; it writes to the stick, so it is yours to do).
+Further apart, the session refuses to start and says how to change a serial (`rtl_eeprom -s 00000002`, or
+`00000003` when that is the serial they share; with only that stick plugged in; it writes to the stick, so it is
+yours to do).
 
 **Two crystals.** The two streams must not drift apart. Every USB transfer is timed when it arrives. The earliest
 arrivals over 5 s, less the samples counted, give each stick's start, and their difference is how far apart the

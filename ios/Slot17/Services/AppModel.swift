@@ -489,18 +489,26 @@ final class AppModel: ObservableObject {
         note("own rule changes cleared; using \(remote == nil ? "built-in" : "server") settings")
     }
 
-    private func probe() {
+    private func probe(newConnection: Bool = false) {
         guard !probing, !demo, hasLink else { return }
         probing = true
         lastProbeAt = Mono.now()
         let generation = linkGeneration
-        client.probe { [weak self] result, begin, end in
+        client.probe(newConnection: newConnection) { [weak self] result, begin, end in
             guard let self, generation == self.linkGeneration else { return }
             self.probing = false
             switch result {
             case .success(let message):
+                // The server answers and the stream still says nothing: that connection is stuck, open another.
+                let silent = end - self.client.streamAliveAt
+                if newConnection, !self.asleep, !self.tracker.authFailed,
+                   LinkTracker.mayReopen(silent: silent, sinceOpen: end - self.client.openedAt, emptyOpens: self.client.emptyOpens) {
+                    self.note(String(format: "stream silent for %.1f s while the server answers: opened again", silent))
+                    self.client.openStream()
+                }
                 self.handleAcceptance(self.tracker.applyProbe(message, begin: begin, end: end), message)
                 self.refresh()
+                if self.listening { self.updateLiveTile(Mono.now()) }
             case .failure(let error):
                 if ServerClient.status(of: error) == 401 { self.unauthorised() }
             }
@@ -684,7 +692,11 @@ final class AppModel: ObservableObject {
         let bluetoothLive = !demo && bluetooth.feed.live(now)
         var heardAt: Date?
         var burstID: String?
-        if let top = meters.first, metersOverBluetooth,
+        let lastBeep = alerts.first { $0.sound == .urgent || $0.sound == .chime }
+        if let top = meters.first, top.held, let lastBeep {
+            heardAt = lastBeep.at.addingTimeInterval(-lastBeep.age)
+            burstID = lastBeep.id
+        } else if let top = meters.first, metersOverBluetooth,
            let channel = bluetooth.feed.piState(base: nil, now: now)?.channels.first(where: { $0.ch == top.ch }) {
             heardAt = Date().addingTimeInterval(-channel.age)       // aged since it came over Bluetooth
             burstID = channel.burstID
@@ -699,7 +711,7 @@ final class AppModel: ObservableObject {
         return LiveTileBuilder.make(.init(
             linkLost: !carFresh && !bluetoothLive && !demo, detectorRunning: tracker.detectorActive || bluetoothLive || demo,
             receiverQuiet: receiverQuiet, top: meters.first,
-            lastAlert: alerts.first { $0.sound == .urgent || $0.sound == .chime },
+            lastAlert: lastBeep,
             lastMark: sightings.first { !$0.isRecordingRequest },
             settings: settings, style: style, demo: demo, now: Date(),
             topHeardAt: heardAt, topBurstID: burstID, previous: liveTile?.lastSent,
@@ -771,7 +783,12 @@ final class AppModel: ObservableObject {
         if silent > LinkTracker.reopenAfter && now - client.openedAt > LinkTracker.reopenAfter {
             client.openStream()
         }
-        if now - lastProbeAt >= LinkTracker.clockRefresh { probe() }
+        if tracker.frame?.message.recent != nil,
+           LinkTracker.hedge(silent: now - client.streamAliveAt, sinceProbe: now - lastProbeAt) {
+            probe(newConnection: true)
+        } else if now - lastProbeAt >= LinkTracker.clockRefresh {
+            probe()
+        }
     }
 
     /// While the key is refused, ask again in case it starts working, without any stream.
@@ -1079,6 +1096,7 @@ final class AppModel: ObservableObject {
                                 rising: ($0.rising ?? false) && age < 20, call: $0.call ?? false)
             })
         }
+        rows = Meters.holdBeep(rows, alerts.first { $0.sound == .urgent || $0.sound == .chime }, now: Date())
         let more = max(0, rows.count - 3)
         if more != moreChannels { moreChannels = more }
         let extra = Array(rows.dropFirst(3).prefix(6))
@@ -1223,11 +1241,13 @@ final class AppModel: ObservableObject {
 
     // MARK: Sightings
 
-    func mark(_ label: Sighting.Label, note text: String = "", secondsAgo: TimeInterval = 0, recording: Bool = false) {
+    /// False when it is the same tap again, counted once.
+    @discardableResult
+    func mark(_ label: Sighting.Label, note text: String = "", secondsAgo: TimeInterval = 0, recording: Bool = false) -> Bool {
         let seenAt = Date().addingTimeInterval(-secondsAgo)
         if !recording, Sighting.isRepeat(label, at: seenAt, among: sightings) {
             note("sighting: \(label.rawValue) again within \(Int(Sighting.repeatWindow)) s, counted once")
-            return
+            return false
         }
         let sighting = Sighting(id: Sighting.newID(), label: label, note: text, seenAt: seenAt,
                                 phase: .sending, detail: "", isRecordingRequest: recording,
@@ -1240,6 +1260,7 @@ final class AppModel: ObservableObject {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         send(sighting)
         if !recording { Self.shareMark(label, at: seenAt) }
+        return true
     }
 
     /// For the widget: the last sighting, through the App Group when this signing kept one.
@@ -1250,9 +1271,10 @@ final class AppModel: ObservableObject {
     }
 
     /// A widget button: a normal sighting, plus a short sound and the tile, because the driver is not
-    /// looking at the phone and the widget itself cannot know it worked.
+    /// looking at the phone and the widget itself cannot know it worked. CarPlay can report one tap two to six
+    /// times within a second (15 December 2026), so only the one that counts is answered.
     func markFromWidget(_ label: Sighting.Label, tappedAt: Date) {
-        mark(label, note: "widget", secondsAgo: max(0, Date().timeIntervalSince(tappedAt)))
+        guard mark(label, note: "widget", secondsAgo: max(0, Date().timeIntervalSince(tappedAt))) else { return }
         if let refused = audio.play(.marked) { note("sound for the widget mark not played: \(refused)") }
         // Only while listening: asleep, or started by iOS, this would otherwise end the tile.
         if listening, !asleep { updateLiveTile(Mono.now()) }
@@ -1266,7 +1288,7 @@ final class AppModel: ObservableObject {
         for p in pending {
             // Its id stays with it, so ending the app between these two saves cannot add it twice.
             let id = p.id ?? Sighting.newID()
-            if sightings.contains(where: { $0.id == id }) { continue }
+            if sightings.contains(where: { $0.id == id }) || Sighting.isRepeat(p.label, at: p.seenAt, among: sightings) { continue }
             let sighting = Sighting(id: id, label: p.label, note: "widget, app was closed", seenAt: p.seenAt,
                                     phase: .sending, detail: "", isRecordingRequest: false,
                                     place: settings.recordLocation ? p.place : nil)

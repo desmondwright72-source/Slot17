@@ -349,6 +349,13 @@ class BiasT(unittest.TestCase):
         self.assertEqual(rx.session_fields()["bias_t"], [True, False])
         rx.close()
 
+    def test_two_sticks_that_both_are_00000002_are_told_another_serial(self):
+        rx, lib = rx_with(sticks=(("00000002", 5), ("00000002", 5)), gain={"ppm_a": 1, "ppm_b": 30})
+        with self.assertRaises(receiver.ReceiverError) as e:
+            rx.open()
+        self.assertIn("rtl_eeprom -s 00000003", str(e.exception))
+        rx.close()
+
     def test_one_serial_and_one_stick_powered_is_refused(self):
         """With one serial either stick can be A, so power could go up the wrong cable."""
         rx = R.Receiver("rtlsdr2", gain=GAIN, lib=FakeRtl(sticks=(("00000001", 5), ("00000001", 5))),

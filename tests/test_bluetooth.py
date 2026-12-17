@@ -39,7 +39,7 @@ class FrameTests(unittest.TestCase):
     def test_matches_carry_what_the_server_carries(self):
         got = frames.decode(self.enc.matches([MATCH])[0], KEY)["matches"]
         self.assertEqual(got, [{"key": frames.match_key("s1/e1").hex(), "ch": 154, "strength_db": 55.2,
-                                "age_s": 0.123, "rule": "weak"}])
+                                "age_s": 0.123, "rule": "weak", "call": False}])
 
     def test_channels_round_trip(self):
         row = frames.decode(self.enc.channels([CHANNEL]), KEY)["channels"][0]

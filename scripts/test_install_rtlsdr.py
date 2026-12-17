@@ -156,6 +156,12 @@ class InstallRtlsdr(unittest.TestCase):
         self.assertTrue(self.blacklist.exists())
         self.assertIn("blacklist dvb_usb_rtl28xxu\n", self.blacklist.read_text())
 
+    def test_two_sticks_that_both_are_00000002_are_told_another_serial(self):
+        code, out, calls = self.run_script(sticks=(("0bda", "2838", "00000002"), ("0bda", "2838", "00000002")))
+        self.assertEqual(code, 0, out)
+        self.assertIn("rtl_eeprom -s 00000003", out)
+        self.assertNotIn("rtl_eeprom -s 00000002", out)
+
     def test_the_same_serial_twice_gets_a_hint_and_nothing_is_written_to_a_stick(self):
         code, out, calls = self.run_script(sticks=(("0bda", "2838", "00000001"), ("0bda", "2832", "00000001")))
         self.assertEqual(code, 0, out)

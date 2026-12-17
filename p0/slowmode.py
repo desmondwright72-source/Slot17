@@ -207,6 +207,7 @@ def channelise(iq, fs, centre_hz, frame_ms=None, chunk=GRID_FRAMES):
         dst /= np.float32(2)
     p = np.roll(p, oversample // 2 + align_bins, axis=1)
     pf = p.reshape(p.shape[0], base_bins, oversample)
+    CZ.quiet_line(pf, centre_hz, align_bins * fs / n_fft, cal_ppm, oversample)
     pchan = pf.sum(axis=2)
     occ = CZ._occupancy_hz(pf, pchan, oversample)
     p = np.ascontiguousarray(pchan.T)

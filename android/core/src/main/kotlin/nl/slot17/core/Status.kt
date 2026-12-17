@@ -1,6 +1,7 @@
 package nl.slot17.core
 
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -68,6 +69,21 @@ object Meters {
             (a.strength ?: -1e9) != (b.strength ?: -1e9) -> (b.strength ?: -1e9).compareTo(a.strength ?: -1e9)
             else -> a.age.compareTo(b.age)
         }
+    }
+
+    /** After a chime or urgent beep, that channel stays first for this long, at the strength that beeped. */
+    const val BEEP_HOLD_S = 10.0
+
+    /** As on iPhone: a channel carries only its newest burst, often a weaker one seconds after the beep. */
+    fun holdBeep(rows: List<MeterRow>, beep: AlertRecord?, nowMs: Long): List<MeterRow> {
+        if (beep == null || (beep.sound != SoundKind.URGENT && beep.sound != SoundKind.CHIME)) return rows
+        val strength = beep.strength ?: return rows
+        val since = (nowMs - beep.atMs) / 1000.0
+        val row = rows.firstOrNull { it.ch == beep.channel }
+        if (since < 0 || since >= BEEP_HOLD_S || row == null) return rows
+        val shown = if ((row.strength ?: Double.NEGATIVE_INFINITY) >= strength) row
+            else row.copy(strength = strength, age = floor((beep.age + since) * 2) / 2)
+        return listOf(shown) + rows.filter { it.ch != beep.channel }
     }
 
     fun opacity(age: Double): Double = max(0.35, 1 - max(0.0, age - 10) / 50 * 0.65)

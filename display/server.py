@@ -15,6 +15,7 @@ The operator currently uses plain HTTP; both secrets travel unencrypted.
     python3 server.py                 # listen on the configured port
     python3 server.py --init          # create config.json with fresh secrets
 """
+from collections import deque
 import argparse
 import hashlib
 import hmac
@@ -157,9 +158,35 @@ MAX_THREADS = 32            # concurrent connections of any kind
 MAX_PER_ADDRESS = 12        # of those, from one address: the Pi and phone often share one
 MAX_STREAMS = 8             # concurrent phone streams
 STREAM_REPEAT_S = 2.0
+# Matches kept for a phone that missed pushes: a stalled connection that was opened again, or a push that came
+# while the last one was still being written. The apps and the page ignore one they already had (by id), and none
+# of them sounds for a match older than 10 s.
+RECENT_MATCH_S = 12.0
+RECENT_MATCHES = 120       # the busiest 12 s of two drives on 15 December 2026 had 63
+# Linux socket options without a name in Python's socket module.
+TCP_THIN_LINEAR_TIMEOUTS, TCP_RTO_MAX_MS = 16, 44
+UNACKED_MS = 15_000         # a connection whose data goes unacknowledged this long is closed
 TICKET_TTL_S = 6.0
 AGE_MARGIN_S = 0.02         # covers field rounding and short clock-rate differences
 STATES = {"running", "starting", "degraded", "stale", "stopped"}
+
+
+def recover_quickly(sock):
+    """Make a connection over a mobile network pick up soon after a gap in coverage.
+
+    TCP doubles its wait after every unanswered resend, so after 3 s without coverage the next try can be 3 s
+    away. With little data underway the waits stay equal for the first tries instead, and where the kernel can
+    (Linux 6.15) no wait is over 1 s. A connection that stays silent is dropped after 15 s rather than about
+    15 minutes: a phone that changed networks left its stream counted against MAX_STREAMS all that time.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    for option, value in ((socket.TCP_NODELAY, 1), (TCP_THIN_LINEAR_TIMEOUTS, 1), (TCP_RTO_MAX_MS, 1000),
+                          (socket.TCP_USER_TIMEOUT, UNACKED_MS)):
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, option, value)
+        except OSError:
+            pass                                # an older kernel: that one stays as it was
 
 
 class Store:
@@ -169,6 +196,8 @@ class Store:
         self.release = None                    # the newest published release, from ReleaseCheck
         self.seq = 0
         self.latest = None
+        self.recent = deque(maxlen=RECENT_MATCHES)      # (seq, monotonic time received, match)
+        self.recent_scope = None
         self.doctor = None                      # (verdicts, monotonic time received)
         self.received_mono = None
         self.source = None
@@ -346,8 +375,27 @@ class Store:
                 state["doctor"] = dict(verdicts, age_s=round(verdicts["age_s"] + now - at, 1))
             self.seq += 1
             self.latest, self.received_mono = state, now
+            self._remember_matches(state, now)
             self.cond.notify_all()
             return True
+
+    def _remember_matches(self, state, now):
+        scope = (state["source"], state.get("session"))
+        if scope != self.recent_scope:          # another detector session: its matches stand alone
+            self.recent_scope = scope
+            self.recent.clear()
+        while self.recent and now - self.recent[0][1] > RECENT_MATCH_S:
+            self.recent.popleft()
+        known = {match["id"] for _, _, match in self.recent}
+        self.recent.extend((self.seq, now, match) for match in state["matches"] if match["id"] not in known)
+
+    def _matches_after(self, after_seq):
+        """Matches of every push after `after_seq`, aged to when the newest push came in, which is what the phone
+        ages the whole state from. Without one: all still remembered."""
+        now = time.monotonic()
+        return [dict(match, age_s=round(match["age_s"] + self.received_mono - at, 3))
+                for seq, at, match in self.recent
+                if now - at <= RECENT_MATCH_S and (after_seq is None or seq > after_seq)]
 
     def pi_on(self, within_s=PI_ON_WITHIN_S):
         """Whether the Pi pushed recently. Says nothing about the detector or what it hears."""
@@ -358,11 +406,12 @@ class Store:
         with self.cond:
             return self._message()
 
-    def _message(self):
+    def _message(self, after_seq=None):
         now = time.monotonic()
         age = None if self.received_mono is None else now - self.received_mono
+        state = None if self.latest is None else dict(self.latest, matches=self._matches_after(after_seq))
         out = {"boot": self.boot, "seq": self.seq, "server_mono_s": now,
-               "server_age_s": age, "state": self.latest}
+               "server_age_s": age, "recent_s": RECENT_MATCH_S, "state": state}
         if self.release:
             out["release"] = dict(self.release)
         status = self._command_status(now)
@@ -385,7 +434,7 @@ class Store:
     def wait(self, after_seq, timeout):
         with self.cond:
             self.cond.wait_for(lambda: self.seq != after_seq, timeout=timeout)
-            return self._message()
+            return self._message(after_seq)
 
 
 # ---------------------------------------------------------------- validation
@@ -1022,6 +1071,7 @@ class CappedServer(ThreadingHTTPServer):
             self.slots.release()
             self.shutdown_request(request)
             return
+        recover_quickly(request)
         try:
             super().process_request(request, client_address)
         except Exception:

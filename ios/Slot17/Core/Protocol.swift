@@ -12,9 +12,13 @@ struct ServerMessage: Decodable {
     let ops: [OpStatus]?
     /// The newest published release (server 1.2.9 and later, once the repository is public).
     var release: ReleaseInfo? = nil
+    /// How long the server keeps matches for a phone that missed pushes (1.9.18). An older one passes on only the
+    /// newest push, so going around its stream could skip a match still underway.
+    var recent: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case boot, seq, state, command, ops, release
+        case recent = "recent_s"
         case serverMono = "server_mono_s"
         case serverAge = "server_age_s"
     }

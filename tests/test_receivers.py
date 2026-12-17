@@ -881,6 +881,14 @@ class WaitForTheReceiver(unittest.TestCase):
         self.assertEqual(watch.wait_for_receiver("airspy", limit=5, present=lambda k: None,
                                                  clock=ft.clock, sleep=ft.sleep), 0.0)
 
+    def test_the_log_says_whether_it_came(self):
+        self.assertEqual(watch.receiver_wait_line("rtlsdr2", 1.5, present=lambda k: 2), "Receiver: on USB after 1.5 s")
+        self.assertEqual(watch.receiver_wait_line("rtlsdr2", 30.2, present=lambda k: 0),
+                         "Receiver: not on USB after 30.2 s (0 of 2 devices); opening it anyway")
+        self.assertEqual(watch.receiver_wait_line("airspy", 30.0, present=lambda k: 0),
+                         "Receiver: not on USB after 30.0 s (not found); opening it anyway")
+        self.assertEqual(watch.receiver_wait_line("airspy", 2.0, present=lambda k: None), "Receiver: on USB after 2.0 s")
+
     def test_supervise_asks_for_the_wait_and_watch_alone_does_not(self):
         import supervise
         opts = types.SimpleNamespace(watch_args=["--band", "uplink"], heartbeat="hb", stall_timeout=15)

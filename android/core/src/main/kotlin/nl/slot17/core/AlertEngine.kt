@@ -250,10 +250,14 @@ class AlertEngine {
             if (!c.mayHold) waiting.clear()
             return emptyList()
         }
+        // A server match without a clock sample has no age yet. With Bluetooth live it must not be decided on that.
+        val untimed = waiting.filter { !c.age(it).isFinite() }
+        waiting.removeAll { !c.age(it).isFinite() }
         // Urgent first: an ordinary chime in the same push must not use up the 1 s gap. Stable sort.
         val batch = waiting.withIndex().sortedWith(compareBy({ !isUrgent(it.value.match.strength, c.settings) }, { it.index }))
             .map { it.value }
         waiting.clear()
+        if (c.mayHold) waiting.addAll(untimed)
         return batch.map { decide(it, c) }
     }
 
@@ -325,6 +329,6 @@ class AlertEngine {
 
     companion object {
         private const val SEEN_LIMIT = 400
-        private const val WAITING_LIMIT = 20
+        private const val WAITING_LIMIT = 120     // as many as the server keeps for a phone that missed some
     }
 }

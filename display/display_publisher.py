@@ -71,6 +71,8 @@ QUIET_REPEAT_S = 900.0
 BACKFILL_BYTES = 512 << 10
 READ_CAP = 4 << 20
 TIMEOUT_S = 2.5
+# Linux socket options without a name in Python's socket module.
+TCP_THIN_LINEAR_TIMEOUTS, TCP_RTO_MAX_MS = 16, 44
 FEATURES = ["mark", "poweroff", "logs", "notify", "doctor", "bluetooth", "support"]
 MARK_LABELS = {"police", "ambulance", "fire", "unknown", "noise", "antenna-change"}
 MAX_ACKS = 32                 # in one push: the server's limit
@@ -117,19 +119,19 @@ def parse_mark_results(data):
 
 
 def parse_lines(data):
-    """Confirmed candidate events from complete JSON lines (any JSON formatting)."""
+    """Confirmed candidates and pulses from complete JSON lines (any JSON formatting)."""
     events = []
     for line in data.split(b"\n"):
         line = line.strip(b"\0 \r\t")       # an unclean stop leaves NUL padding
         # Cheap guard on the key name only; the value is checked after parsing.
-        if not line.startswith(b"{") or b'"confirmed"' not in line:
+        if not line.startswith(b"{") or not (b'"confirmed"' in line or b'"pulse"' in line):
             continue
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if (isinstance(event, dict) and event.get("event_type") == "candidate"
-                and event.get("confirmed") is True):
+        if isinstance(event, dict) and (event.get("event_type") == "pulse" or (
+                event.get("event_type") == "candidate" and event.get("confirmed") is True)):
             events.append(event)
     return events
 
@@ -196,6 +198,8 @@ class Tail:
 RISE_DB = 6.0
 RISE_MIN_MATCHES = 3
 MATCH_RULES = ("standard", "weak", "coherent")   # p0/phy.py's recognition rules
+PULSE_EVERY_S = 10.0    # an idle radio's pulses change its channel's row at most this often...
+PULSE_LOUDER_DB = 3.0   # ...unless one is this much louder
 CALL_HOLD_S = 10.0     # a channel shows "in a call" this long after its last call-pattern match
 
 
@@ -229,6 +233,9 @@ class Channels:
                  # Which recognition rule matched (1.2.9): a record of how, never closer or "police".
                  "rule": rule if rule in MATCH_RULES else None}
         row = self.state.get(ch)
+        if event.get("event_type") == "pulse":
+            self._pulse(row, match)
+            return None
         history = row["strengths"] if row else deque()
         while history and seen - history[0][0] > HOLD_S:
             history.popleft()
@@ -238,13 +245,29 @@ class Channels:
         last_call = row["last_call"] if row else None
         if match["call"]:
             last_call = seen
-        if row is None or seen >= row["seen"]:
+        if row is None or row.get("pulse") or seen >= row["seen"]:
             hits = row["hits"] if row else deque()
             row = dict(match, hits=hits)
             self.state[ch] = row
         row["hits"].append(seen)
         row["strengths"], row["last_call"] = history, last_call
         return match
+
+    def _pulse(self, row, pulse):
+        """An idle radio's pulse (p0/pulse.py) moves the channel's bar and nothing else: it is never a match, so no
+        phone sounds for it, and it doesn't count as one of the minute's. A radio repeats it every 4 seconds; only a
+        clearly louder one, or the first after PULSE_EVERY_S, changes the row, so the bar holds its peak and the
+        iPhone's Live Activity isn't spent on it."""
+        if pulse["strength_db"] is None:
+            return
+        if row is None:
+            self.state[pulse["ch"]] = dict(pulse, hits=deque(), strengths=deque(), last_call=None, pulse=True,
+                                           rising=False)
+            return
+        louder = row["strength_db"] is None or pulse["strength_db"] >= row["strength_db"] + PULSE_LOUDER_DB
+        if pulse["seen"] < row["seen"] or not (louder or pulse["seen"] - row["seen"] >= PULSE_EVERY_S):
+            return
+        row.update({k: pulse[k] for k in ("id", "seen", "strength_db", "approx_time")}, pulse=True, rising=False)
 
     def snapshot(self, now_mono):
         for ch in list(self.state):
@@ -253,10 +276,12 @@ class Channels:
                 row["hits"].popleft()
             if now_mono - row["seen"] > HOLD_S:
                 del self.state[ch]
-        rows = sorted(self.state.values(), key=lambda r: -r["seen"])[:MAX_CHANNELS]
+        # Channels with a match in the last minute come before those with only pulses when there are too many.
+        rows = sorted(self.state.values(), key=lambda r: (not r["hits"], -r["seen"]))[:MAX_CHANNELS]
+        rows.sort(key=lambda r: -r["seen"])
         return [{"ch": r["ch"], "id": r["id"], "freq_mhz": r["freq_mhz"],
                  "strength_db": r["strength_db"], "age_s": round(max(0.0, now_mono - r["seen"]), 2),
-                 "hits_60s": len(r["hits"]), "activity": r["activity"],
+                 "hits_60s": max(1, len(r["hits"])), "activity": r["activity"],
                  "approx_time": r["approx_time"], "rising": bool(r.get("rising")),
                  "call": r.get("last_call") is not None and now_mono - r["last_call"] <= CALL_HOLD_S}
                 for r in rows]
@@ -636,6 +661,25 @@ def default_routes():
     return [dev for _, dev in sorted(found)]
 
 
+def recover_quickly(sock):
+    """Pick up soon after a gap in 4G coverage (as display/server.py does for its side). TCP doubles its wait after
+    every unanswered resend; with little data underway the waits stay equal for the first tries instead, and
+    where the kernel can (Linux 6.15) no wait is over 1 s."""
+    if not sys.platform.startswith("linux"):
+        return
+    for option, value in ((socket.TCP_NODELAY, 1), (TCP_THIN_LINEAR_TIMEOUTS, 1), (TCP_RTO_MAX_MS, 1000)):
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, option, value)
+        except OSError:
+            pass                        # an older kernel: that one stays as it was
+
+
+class QuickHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        recover_quickly(self.sock)
+
+
 class PinnedConnection(http.client.HTTPConnection):
     """An HTTP connection that leaves through one named interface, whatever the routing table prefers.
 
@@ -655,6 +699,7 @@ class PinnedConnection(http.client.HTTPConnection):
             sock.settimeout(self.timeout)
             sock.connect((self.host, self.port))
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            recover_quickly(sock)
         except OSError:
             sock.close()
             raise
@@ -735,7 +780,7 @@ class Sender:
     def _connect(self, device):
         self.device = device
         if self.https:
-            self.conn = http.client.HTTPSConnection(self.host, self.port, timeout=TIMEOUT_S)
+            self.conn = QuickHTTPS(self.host, self.port, timeout=TIMEOUT_S)
         else:
             self.conn = PinnedConnection(self.host, self.port, timeout=TIMEOUT_S, device=device)
 
@@ -1757,7 +1802,8 @@ class Publisher:
             link.feed({"status": self.detector_state(now_mono), "channels": self.channels.snapshot(now_mono)})
         if new:
             link.feed({"matches": [{"id": m["id"], "ch": m["ch"], "strength_db": m["strength_db"],
-                                    "age_s": round(max(0.0, now_mono - m["seen"]), 3), "rule": m.get("rule")}
+                                    "age_s": round(max(0.0, now_mono - m["seen"]), 3), "rule": m.get("rule"),
+                                    "call": m.get("call") is True}
                                    for m in new]})
         listening = link.subscribed()
         joined, link.was_subscribed = listening and not link.was_subscribed, listening
@@ -1909,7 +1955,7 @@ class Publisher:
             fresh = sorted(fresh, key=lambda m: -(m["strength_db"] if finite(m["strength_db"]) else -1e9))[:MAX_MATCHES]
         matches = [{"id": m["id"], "ch": m["ch"], "strength_db": m["strength_db"],
                     "age_s": round(max(0.0, now_mono - m["seen"]), 2), "delay_s": m["delay_s"],
-                    **({"rule": m["rule"]} if m.get("rule") else {})}
+                    **({"rule": m["rule"]} if m.get("rule") else {}), **({"call": True} if m.get("call") else {})}
                    for m in fresh]
         detector = self.detector_state(now_mono)
         self.last_state = detector["state"]

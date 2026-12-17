@@ -8,6 +8,7 @@ network conditions reproduced (hung requests, late stale responses) are exact.
 """
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -56,7 +57,7 @@ def match(ch, strength, age, mid):
 
 
 def message(seq, channels, matches, server_age=0.1, state="running", boot="b1"):
-    return {"boot": boot, "seq": seq, "server_mono_s": time.monotonic(), "server_age_s": server_age,
+    return {"boot": boot, "seq": seq, "recent_s": 12.0, "server_mono_s": time.monotonic(), "server_age_s": server_age,
             "state": {"v": 3, "source": "test", "snapshot_age_s": 0, "seq": seq, "session": "s", "detector": {"state": state, "windows": 5},
                       "channels": channels, "matches": matches}}
 
@@ -133,6 +134,67 @@ class BrowserTests(unittest.TestCase):
             self.addCleanup(self.sender.close)
         self.sender(payload)
         return 204
+
+    # -- a gap in the phone's coverage (1.9.18) ---------------------------------------------
+    def test_a_silent_stream_is_asked_around_and_opened_again(self):
+        """The stream hangs while the server still answers: the page gets the match another way and reconnects."""
+        streams = []
+
+        def stream(route):
+            streams.append(time.monotonic())
+            if len(streams) > 1:
+                route.fulfill(content_type="text/event-stream", body=sse(message(6, [], [])))
+            # the first one never answers: a stuck connection
+        state = lambda r: r.fulfill(content_type="application/json",                       # noqa: E731
+                                    body=json.dumps(message(5, [channel(60, 40, 0.5)], [match(60, 40, 0.5, "s/x")])))
+        page = self.open({"**/api/stream": stream, "**/api/state": state})
+        self.wait(page, self.TONE_COUNT, 2, timeout=6)
+        deadline = time.monotonic() + 6
+        while len(streams) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        self.assertGreaterEqual(len(streams), 2)
+        self.assertLess(streams[1] - streams[0], 5.5)         # 9 s before 1.9.18
+        page.wait_for_timeout(500)
+        self.assertEqual(page.evaluate(self.TONE_COUNT), 2)   # one chime, however often it was sent
+
+    def test_streams_that_never_start_are_opened_less_and_less(self):
+        """The server answers, but no stream ever brings anything (all taken, or a very slow link)."""
+        streams = []
+        page = self.open({"**/api/stream": lambda r: streams.append(time.monotonic()),
+                          "**/api/state": lambda r: r.fulfill(content_type="application/json",
+                                                              body=json.dumps(message(int(time.monotonic() * 10), [], [])))})
+        page.wait_for_timeout(16000)
+        self.assertIn(len(streams), (3, 4))                   # at 0, about 3, 8 and 18 s; every 2 s without the rule
+
+    def test_an_older_server_is_not_asked_around(self):
+        """It passes on only its newest push, so a match still underway in the stream would be lost."""
+        asked = []
+
+        def state(route):
+            asked.append(time.monotonic())
+            old = message(1, [], [])
+            del old["recent_s"]
+            route.fulfill(content_type="application/json", body=json.dumps(old))
+        page = self.open({"**/api/state": state, "**/api/stream": lambda r: None})
+        page.wait_for_timeout(6000)
+        self.assertEqual(len(asked), 1)
+
+    def test_a_slow_clock_check_does_not_make_signals_look_older(self):
+        answers = []
+
+        def state(route):                               # the first answer is quick; the second takes 1.8 s to get there
+            answers.append(1)
+            rows = []
+            if len(answers) > 1:
+                time.sleep(1.8)
+                rows = [match(60, 40, 0.2, "s/x")]
+            route.fulfill(content_type="application/json",
+                          body=json.dumps(message(len(answers), [channel(60, 40, 0.2)] if rows else [], rows)))
+        page = self.open({"**/api/state": state, "**/api/stream": lambda r: None})
+        self.wait(page, self.TONE_COUNT, 2, timeout=9)
+        found = re.search(r"Delay up to ([\d.]+) s", page.evaluate("document.body.textContent"))
+        self.assertIsNotNone(found)
+        self.assertLess(float(found[1]), 1.0)           # 2.1 s before 1.9.18
 
     # -- end to end through the real server ------------------------------------------------
     def test_push_reaches_the_page_immediately_and_chimes_once(self):
@@ -568,6 +630,21 @@ class BrowserTests(unittest.TestCase):
         self.wait(page, self.TONE_COUNT, 6)
         time.sleep(1.5)                                    # the dropped one never plays late
         self.assertEqual(self.sounds(page), {"urgent": 2, "chime": 0})
+
+    def test_the_meter_keeps_the_beeps_reading_for_ten_seconds(self):
+        page = self.urgent_page("u9")
+        first_db = "document.querySelector('.meter .db')?.textContent"
+        self.feed("u9", 2, 178, 55.0, "u9/a")
+        self.wait(page, self.TONE_COUNT, 3)
+        self.wait(page, first_db, "55.0 dB")
+        self.feed("u9", 3, 178, 14.8, "u9/b")              # the next burst on the channel is weaker
+        time.sleep(1)
+        self.assertEqual(page.evaluate(first_db), "55.0 dB")
+        self.assertIn("red", page.evaluate(self.CLASSES)[0])
+        for seq in range(4, 16):                           # the car keeps reporting, as on a drive
+            self.feed("u9", seq, 178, 14.8, "u9/b")
+            time.sleep(1)
+        self.assertEqual(page.evaluate(first_db), "14.8 dB")   # 10 s after the beep the newest burst shows again
 
     def test_an_ordinary_chime_in_the_same_push_cannot_block_the_urgent_beep(self):
         page = self.urgent_page("u4")

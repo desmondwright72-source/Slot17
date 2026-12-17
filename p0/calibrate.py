@@ -196,7 +196,8 @@ def calibrate_pair(pair, rows, settings=None):
         if len(errors) == 2 and abs(errors[0] - errors[1]) > 3:
             print(f"  their crystals are {abs(errors[0] - errors[1]):.1f} ppm apart, which costs reception when "
                   "they share one setting. Give one another serial (only that stick plugged in: rtl_eeprom -s "
-                  "00000002, then unplug it and plug it back in) and calibrate again")
+                  f"{'00000003' if serials[0] == '00000002' else '00000002'}, then unplug it and plug it back in) "
+                  "and calibrate again")
     left = [x for x in out["left_ppm"] if x is not None]
     try:
         written = receiver.configured(settings) == "rtlsdr2"

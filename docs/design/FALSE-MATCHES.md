@@ -18,6 +18,7 @@ radio that is not a nearby emergency vehicle - is section 2; no software can rem
 | 7 | **Mast signals leaking into the uplink band** (downlink bursts use normal training words 1-3 too) | 4 hours parked at home within reach of masts: 0 matches | Separate bands 10 MHz apart; the receiver covers 5 MHz of the uplink only | Not seen |
 | 8 | **A flawed test that hides false matches** | Found 18 November: normal training sequence 2 is the conjugate of sequence 1, so "conjugated" controls for normal bursts were real bursts. They tested the tail check (which refused all), not the word | Conjugated normal bursts are now reported apart; reversed bursts and conjugated control bursts remain valid controls | Corrected |
 | 9 | **An off-raster or unsynchronised transmitter** | 2 of 1,409 matches (8 November, channel 20, 7.7 and 9.5 dB) both at +1.37 kHz with clean fits (noise 1.4-1.6 Hz): real training words, but not locked to a mast within ±100 Hz like a C2000 radio in network mode | Recorded `carrier_hz` shows it | Real TETRA, origin unknown (direct mode or another TETRA user possible) |
+| 10 | **A short pulse that isn't a radio's** (1.10.0, `p0/pulse.py`; shown as a bar, never a sound) | 98 recordings played backwards: 0 pulses, against 232 forwards | Level, length, one clean tone, its exact place in the channel, and quiet channels beside it, all five at once | Watch |
 
 ## 2. The false positive no software can remove
 

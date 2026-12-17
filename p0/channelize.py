@@ -186,6 +186,7 @@ def channelise(iq, fs, centre_hz, frame_ms=DEFAULT_FRAME_MS, apply_cal=True,
     # spectrum by half a group first centres each channel on its bin block.
     p = np.roll(p, oversample // 2 + align_bins, axis=1)
     pf = p.reshape(p.shape[0], base_bins, oversample)         # [frames, ch, fine]
+    quiet_line(pf, centre_hz, shift, cal_ppm, oversample)
     pchan = pf.sum(axis=2)                                    # [frames, channels]
     occ = _occupancy_hz(pf, pchan, oversample)               # [channels]
     p = np.ascontiguousarray(pchan.T)                        # [channels, frames]
@@ -202,6 +203,35 @@ def channelise(iq, fs, centre_hz, frame_ms=DEFAULT_FRAME_MS, apply_cal=True,
                        group * n_fft / fs, centre_hz, fs,
                        occupancy_hz=occ[keep][order],
                        cal_ppm=cal_ppm)
+
+
+# The Airspy's own clock puts a steady line at 384.000 MHz (8 x 48 MHz), exactly between channels 159 and 160. Summed
+# into both, it raised their quiet level by 14 and 11 dB and hid everything weaker, until 1.10.0. The bins it reaches
+# (within this distance: the window spreads a line over two bins each side) take the mean of the channel's other bins.
+SPUR_LINE_HZ = 384_000_000.0
+SPUR_REACH_HZ = 6_900.0
+SPUR_PRESENT = 4.0          # only where those bins really stand this many times above the channel's others, all window long
+
+
+def quiet_line(pf, centre_hz, shift_hz, cal_ppm, oversample):
+    """Take the receiver's clock line out of `pf` [frames, channels, fine bins], in place. Without a line there,
+    nothing changes. The line keeps its place on the receiver's own frequency axis, so the correction moves it."""
+    base = pf.shape[1]
+    line = SPUR_LINE_HZ / (1.0 + cal_ppm * 1e-6)
+    fine_hz = CHANNEL_HZ / oversample
+    x = (line - centre_hz + shift_hz) / CHANNEL_HZ           # in channels from the one at index 0
+    if abs(x) > base / 2 - 1 or pf.shape[0] < 4:
+        return
+    near = int(round(x))
+    for i in (near - 1, near, near + 1):
+        offsets = (i - x) * CHANNEL_HZ + (np.arange(oversample) - oversample // 2) * fine_hz
+        hit = np.abs(offsets) <= SPUR_REACH_HZ
+        if not hit.any() or hit.sum() > oversample // 2:
+            continue
+        rows = pf[:, i % base]
+        rest = rows[:, ~hit].mean(axis=1)
+        if np.percentile(rows[:, hit].max(axis=1), 25) > SPUR_PRESENT * np.percentile(rest, 25):
+            rows[:, hit] = rest[:, None]
 
 
 def _occupancy_hz(pf, pchan, oversample):

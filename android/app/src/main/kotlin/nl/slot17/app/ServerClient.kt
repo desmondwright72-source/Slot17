@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import nl.slot17.core.LinkTracker
 import nl.slot17.core.ProtocolJson
 import nl.slot17.core.ServerLink
 import nl.slot17.core.ServerLogEntry
@@ -38,6 +39,15 @@ class ServerClient(
         private set
     var openedAt = 0.0
         private set
+    /** One stream's life, so a reader that was replaced can't touch the next one's. */
+    private class Life(@Volatile var aliveAt: Double, @Volatile var brought: Boolean = false)
+
+    @Volatile private var life = Life(0.0)
+    /** When the stream last brought a whole message, or was opened. */
+    val streamAliveAt: Double get() = life.aliveAt
+    private var emptyBefore = 0
+    /** Streams opened in a row that brought nothing. */
+    val emptyOpens: Int get() = if (streamOpens == 0 || life.brought) 0 else emptyBefore + 1
     private var stream: Job? = null
     @Volatile private var streamConnection: HttpURLConnection? = null
 
@@ -64,7 +74,10 @@ class ServerClient(
     fun openStream() {
         closeStream()
         val c = open("api/stream", timeoutS = 20) ?: return
+        emptyBefore = emptyOpens
         openedAt = mono()
+        val mine = Life(openedAt)
+        life = mine
         streamOpens++
         streamConnection = c
         stream = scope.launch(Dispatchers.IO) {
@@ -82,11 +95,13 @@ class ServerClient(
                     val n = input.read(buffer)
                     if (n < 0) break
                     val messages = parser.feed(buffer.copyOf(n)).mapNotNull { ServerMessage.decode(it) }
+                    if (messages.isNotEmpty()) { mine.aliveAt = mono(); mine.brought = true }
                     if (messages.isNotEmpty()) withContext(Dispatchers.Main) { messages.forEach(onMessage) }
                 }
             } catch (e: IOException) {
                 if (isActive && streamConnection === c) withContext(Dispatchers.Main) { onStreamEvent("stream ended: ${e.message}") }
             } finally {
+                mine.aliveAt = minOf(mine.aliveAt, mono() - LinkTracker.HEDGE_AFTER - 0.01)     // ended: ask around at once
                 c.disconnect()
             }
         }
@@ -104,8 +119,10 @@ class ServerClient(
     data class Probe(val message: ServerMessage?, val error: Throwable?, val begin: Double, val end: Double)
 
     /** A timed request. Its duration bounds the clock offset, so it is measured here. */
-    suspend fun probe(): Probe? = withContext(Dispatchers.IO) {
-        val c = open("api/state", timeoutS = 4) ?: return@withContext null
+    suspend fun probe(timeoutS: Int = 4): Probe? = withContext(Dispatchers.IO) {
+        val c = open("api/state", timeoutS = timeoutS) ?: return@withContext null
+        // Never kept for the next one: after a gap in coverage a kept connection is as stuck as the stream.
+        c.setRequestProperty("Connection", "close")
         val begin = mono()
         try {
             val status = c.responseCode

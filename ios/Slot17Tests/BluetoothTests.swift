@@ -68,6 +68,7 @@ final class BluetoothTests: XCTestCase {
             XCTAssertEqual(row.strength, e["strength_db"] as? Double)
             XCTAssertEqual(row.age, try XCTUnwrap(e["age_s"] as? Double), accuracy: 1e-9)
             XCTAssertEqual(row.rule, e["rule"] as? String)
+            XCTAssertEqual(row.call, e["call"] as? Bool)
         }
     }
 

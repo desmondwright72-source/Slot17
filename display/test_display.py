@@ -401,6 +401,26 @@ class CallAndRisingTests(unittest.TestCase):
         self.assertFalse(pub.rising([10, 30, 17], 17), "not the strongest of the minute")
         self.assertFalse(pub.rising([10, 12, 18], None))
 
+    def test_a_pulse_moves_the_bar_and_is_never_a_match(self):
+        ch = pub.Channels()
+        pulse = {"event_type": "pulse", "tetra_channel": 60, "frequency_hz": 381.5125e6, "peak_snr_db": 40.0,
+                 "strength_reliable": True, "event_id": "w1-p60", "burst_mono": 100.0}
+        self.assertEqual(len(pub.parse_lines(json.dumps(pulse).encode() + b"\n")), 1)
+        self.assertIsNone(ch.add(pulse, "s", 100.1))
+        row = ch.snapshot(100.2)[0]
+        self.assertEqual((row["ch"], row["strength_db"], row["hits_60s"], row["id"]), (60, 40.0, 1, "s/w1-p60"))
+        self.assertIsNone(ch.add(dict(pulse, peak_snr_db=41.0, burst_mono=104.1), "s", 104.2))
+        self.assertEqual(ch.state[60]["seen"], 100.0)                    # held: not clearly louder, too soon
+        ch.add(dict(pulse, peak_snr_db=45.0, burst_mono=108.2), "s", 108.3)
+        self.assertEqual(ch.snapshot(108.4)[0]["strength_db"], 45.0)
+        match = {"event_type": "candidate", "confirmed": True, "tetra_channel": 60, "frequency_hz": 381.5125e6,
+                 "peak_snr_db": 30.0, "strength_reliable": True, "event_id": "w2-ch60", "burst_mono": 108.1}
+        self.assertIsNotNone(ch.add(match, "s", 108.5))
+        self.assertEqual(ch.snapshot(108.6)[0]["id"], "s/w2-ch60")       # a match takes the row back
+        for k in range(pub.MAX_CHANNELS + 2):
+            ch.add(dict(pulse, tetra_channel=k + 1, burst_mono=110.0), "s", 110.1)
+        self.assertIn(60, [r["ch"] for r in ch.snapshot(110.2)])          # matches are kept when there are too many
+
     def test_the_publisher_carries_call_and_rising_to_the_phone(self):
         ch = pub.Channels()
         for k, (snr, mono) in enumerate([(12.0, 100.0), (15.0, 110.0), (19.0, 120.0)]):
@@ -752,6 +772,50 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(self.store.received_mono, received)
             self.assertEqual(self.store.latest["detector"]["state"], "running")
 
+    def test_a_phone_that_missed_pushes_gets_their_matches_once(self):
+        """A reopened stream used to carry only the newest push: a beep in an earlier one was lost."""
+        def put(at, seq, *ids, **kw):
+            with mock.patch.object(srv.time, "monotonic", return_value=at):
+                rows = [{"id": "s/" + i, "ch": 190, "strength_db": 30.0, "age_s": 1.0, "delay_s": 0.4} for i in ids]
+                self.assertTrue(self.store.put(srv.clean_state(
+                    self.state(seq=seq, ticket=self.store.ticket("test"), matches=rows, **kw))))
+
+        def got(at, message):
+            with mock.patch.object(srv.time, "monotonic", return_value=at):
+                m = message()
+            return {r["id"]: r["age_s"] + m["server_age_s"] for r in m["state"]["matches"]}
+        put(100, 1, "a")
+        put(102, 2)
+        put(104, 3, "b")
+        put(104.5, 4, "b", "c")                      # its answer was lost, so the Pi sent b again
+        self.assertEqual(self.store.seq, 4)
+        ages = got(105, self.store.message)
+        self.assertEqual(list(ages), ["s/a", "s/b", "s/c"])
+        for key, sent in (("s/a", 100), ("s/b", 104), ("s/c", 104.5)):      # as old as they really are
+            self.assertAlmostEqual(ages[key], 1.0 + srv.AGE_MARGIN_S + 105 - sent, places=2)
+        # An open stream gets what came after its last message, and nothing twice.
+        self.assertEqual(list(got(105, lambda: self.store.wait(1, 0))), ["s/b", "s/c"])
+        self.assertEqual(list(got(105, lambda: self.store.wait(4, 0))), [])
+        self.assertEqual(list(got(113, self.store.message)), ["s/b", "s/c"])     # past a's 12 s, without a push
+        put(113, 5)
+        self.assertEqual(list(got(113, self.store.message)), ["s/b", "s/c"])
+        put(114, 6, "d", session="another")          # another session: only its own
+        self.assertEqual(list(got(114, self.store.message)), ["s/d"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux socket options")
+    def test_connections_recover_quickly_after_a_gap_in_coverage(self):
+        sender = pub.Sender(f"http://127.0.0.1:{self.port}/api/push", self.TOKEN)
+        self.addCleanup(sender.close)
+        sender(self.state(snapshot_mono=time.monotonic()))
+        self.assertEqual(sender.conn.sock.getsockopt(socket.IPPROTO_TCP, pub.TCP_THIN_LINEAR_TIMEOUTS), 1)
+        for s in socket.socketpair(socket.AF_UNIX):
+            srv.recover_quickly(s)                   # an option a socket doesn't know is no error
+            s.close()
+        with socket.socket() as s:
+            srv.recover_quickly(s)
+            self.assertEqual(s.getsockopt(socket.IPPROTO_TCP, srv.TCP_THIN_LINEAR_TIMEOUTS), 1)
+            self.assertEqual(s.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT), srv.UNACKED_MS)
+
     def test_old_publisher_and_expired_tickets_are_fenced(self):
         old = self.state(ticket=self.store.ticket("test"))
         new = self.state(source="new", ticket=self.store.ticket("new"))
@@ -1101,7 +1165,7 @@ class BluetoothPublisherTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         m = sent[0][0]
         self.assertEqual((m["id"], m["ch"], m["strength_db"], m["rule"]), (server[0]["id"], 154, 30.0, "weak"))
-        self.assertEqual(set(m), {"id", "ch", "strength_db", "age_s", "rule"})
+        self.assertEqual(set(m), {"id", "ch", "strength_db", "age_s", "rule", "call"})
         self.assertAlmostEqual(m["age_s"], 0.5)
         self.assertEqual(self.sent[-1]["bluetooth"]["state"], "connected")
         # Channels and status are fed before matches so the phone already has the fresh channel row

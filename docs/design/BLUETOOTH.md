@@ -97,7 +97,7 @@ larger MTU, which iPhones and Android phones do by themselves.
 | Kind | Body |
 |---|---|
 | Status, every 2 s | state (stopped, starting, running, degraded, stale), windows, hits, quiet windows, quiet-alarm windows, whole-band windows, heartbeat unchanged (tenths of a second), noise floor (tenths of a dB) |
-| Matches, at once | a count, then per match: key (8 bytes), channel, strength (tenths of a dB), age (ms), rule |
+| Matches, at once | a count, then per match: key (8 bytes), channel, strength (tenths of a dB), age (ms), rule (from 1.10.0 its high bit says the match sits in a call pattern) |
 | Channels, every 2 s | a count, then up to 8 rows: channel, frequency (100 Hz), strength, age (tenths of a second), hits in 60 s, flags (rising, call, approximate time, activity), the newest burst (4 bytes) |
 | Reply | the action answered, done or not, and a few words (at most 80 bytes) |
 

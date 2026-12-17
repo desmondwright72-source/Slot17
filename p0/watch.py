@@ -258,6 +258,7 @@ class Stats:
         self.unchecked_own_burst = 0  # hits whose burst outside a broadband moment was never inspected
         self.call_matches = 0    # of `confirmed`: in a call pattern (detect.call_run)
         self.weak_matches = 0    # of `confirmed`: made by a weak rule (phy.py), the standard one having refused
+        self.pulses = 0          # pulses of idle radios (pulse.py), apart from the matches
         self.whole_band_windows = 0   # windows with candidates on 60 or more channels at once
         self.confirm_workers = 0      # threads the last window's candidates were examined on
         # Dropped samples put checking on one thread for a while: see pipeline.DROP_HOLD_S.
@@ -596,6 +597,7 @@ def build_summary(final, *, stats, ring, ctx, recorder, started_mono,
             "unchecked_own_burst_hits": stats.unchecked_own_burst,
             "weak_matches": stats.weak_matches,
             "call_matches": stats.call_matches,
+            "pulses": stats.pulses,
             "whole_band_windows": stats.whole_band_windows,
             "partial_confirmations": stats.partial_confirmations,
             "coverage_notice_policy": "status and summary only; no coverage phone alerts",
@@ -683,6 +685,7 @@ def write_heartbeat(path, ctx, ring, now_t):
             "unchecked_own_burst": st.unchecked_own_burst,
             "weak_matches": st.weak_matches,
             "call_matches": st.call_matches,
+            "pulses": st.pulses,
             "whole_band_windows": st.whole_band_windows,
             "confirm_workers": st.confirm_workers,
             "confirmed": st.confirmed,
@@ -948,6 +951,19 @@ def wait_for_receiver(kind, limit=READY_WAIT_S, present=None, clock=time.monoton
         sleep(0.5)
 
 
+def receiver_wait_line(kind, waited, present=None):
+    """What the log says after the wait: the receiver came, or it didn't and is opened anyway. Until 10 December 2026
+    (1.9.17) a wait that ran out also said "on USB after 30.2 s", just before "0 RTL-SDRs found" (a Pi 4 whose hub
+    stayed off)."""
+    present = present or receivers.present
+    count = present(kind)
+    need = receivers.KINDS[kind].get("devices", 1)
+    if count is None or count >= need:
+        return f"Receiver: on USB after {waited:.1f} s"
+    found = f"{count} of {need} devices" if need > 1 else "not found"
+    return f"Receiver: not on USB after {waited:.1f} s ({found}); opening it anyway"
+
+
 def main():
     ap = argparse.ArgumentParser(description="Continuous receive-only TETRA physical-layer monitor")
     g = ap.add_mutually_exclusive_group()
@@ -1118,13 +1134,14 @@ def main():
     try:
         waited = wait_for_receiver(kind, limit=args.receiver_wait) if args.receiver_wait > 0 else 0.0
         if waited >= 1.0:
-            print(f"Receiver: on USB after {waited:.1f} s", flush=True)
+            print(receiver_wait_line(kind, waited), flush=True)
         rx.open()
         # The frequency correction is fixed for the session once the receiver says what it is: the value this
         # receiver's own matches taught an earlier session, else the one measured by hand (autocal.py).
         correction = autocal.session_correction(kind, rx.info, fs)
         channelize.use_calibration(correction.ppm)
         ctx.frequency_correction = correction.record()
+        ctx.correction_source = correction.source
         ctx.autocal = autocal.Learner(correction, session=os.path.basename(outdir)) if autocal.enabled() else None
         print(f"Frequency correction: {correction.ppm:+.2f} ppm, {correction.describe()}", flush=True)
         recorder.event({"schema_version": 1, "event_type": "frequency_correction", "utc": time.time(),

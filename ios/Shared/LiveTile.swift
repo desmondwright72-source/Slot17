@@ -76,6 +76,8 @@ struct LiveTileState: Codable, Hashable {
     var others: Int? = nil
     /// While listening: the last channel shown and when, so a quiet tile still says something.
     var lastHeard: Heard? = nil
+    /// The shown signal made a sound. Without it a red signal gets no bell: the gaps between beeps kept it silent.
+    var beeped: Bool? = nil
     /// The car's data is a few seconds late, not yet lost.
     var slow: Bool? = nil
 

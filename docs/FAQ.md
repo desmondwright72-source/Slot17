@@ -12,7 +12,7 @@ The questions we get most, with short answers. The [README](https://github.com/e
 A Raspberry Pi with a radio receiver (we use an Airspy Mini) that listens to the TETRA band, 380 to 385 MHz. It looks for the training pattern that's inside every TETRA burst, and your phone shows signal bars and beeps when it picks up a strong one. It only receives.
 
 ### Is it a police detector?
-No. Police, ambulances, the fire brigade and a lot of others (in the Netherlands also KMar, Rijkswaterstaat, ProRail, customs and more) all use the same TETRA network. Slot17 can't tell them apart, and a vehicle whose radio stays quiet is invisible to it.
+No. Police, ambulances, the fire brigade and a lot of others (in the Netherlands also KMar, Rijkswaterstaat, ProRail, customs and more) all use the same TETRA network. Slot17 can't tell them apart, and a vehicle whose radio is switched off is invisible to it.
 
 ### How is it different from detectors that only measure power?
 A lot of DIY projects just measure how much power is in the band. Then LTE, a phone charger or plain noise sets them off all the time. Slot17 checks for the TETRA training pattern from the ETSI standard, which noise and other systems don't have. In our tests it gave 0 false matches on 338,438 test signals and recordings without TETRA.
@@ -32,7 +32,10 @@ It depends on your antenna, your car and the buildings or land in between. 380 M
 Not with TETRA. A radio sets its own power by how well it hears its mast, over a range of 30 dB. That's a factor of 32 in distance. A handheld 200 m away next to a mast can reach you weaker than a van 3 km away at the edge of the cell.
 
 ### Do TETRA radios transmit all the time?
-No. A radio only transmits when it has something to say: when it's switched on, moves into another cell, sends a status or location message, or someone talks. The "every 4 seconds" you read online isn't in the standard. On our drives the gap between matches on one channel was usually around 21 seconds, but anywhere from half a second to 4.5 minutes. A radio that's idle sends nothing.
+Almost. A radio sends a real message when it's switched on, moves into another cell, sends a status or location, or someone talks. On our drives the gap between those on one channel was usually around 21 seconds, but anywhere from half a second to 4.5 minutes. In between, a radio that's switched on sends a pulse of about 2 milliseconds every 4 seconds to keep its transmitter tuned. Slot17 shows those pulses too since 1.10.0.
+
+### Why is there a bar without a beep?
+It's a radio that's switched on but not talking: you're seeing its 4-second pulse. It only says that a TETRA radio is on and within reach, so it gets a bar and no sound. A beep means Slot17 recognised a real burst that was strong enough.
 
 ### Why does it beep when there's nothing in sight?
 One mast covers a big area (about 68 km² on average in the Netherlands) with on average around 140 radios in it, and radios in buildings, stations, parked cars and on people register too. It's a real TETRA burst, just not one next to you.

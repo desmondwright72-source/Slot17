@@ -63,6 +63,7 @@ REPLY_TEXT_BYTES = 80
 DETECTOR_STATES = ("stopped", "starting", "running", "degraded", "stale")
 RULES = (None, "standard", "weak", "coherent")
 ACTIVITIES = (None, "active", "intermittent")
+CALL_BIT = 0x80         # in a match's rule byte: it sits in a call pattern (1.10.0; earlier apps then show no rule)
 
 HEADER = struct.Struct("<BBII")
 STATUS_BODY = struct.Struct("<BBIIHHHHh")
@@ -219,7 +220,8 @@ class Encoder:
             chunk = matches[start:start + MATCHES_PER_FRAME]
             rows = b"".join(MATCH_ROW.pack(
                 match_key(m["id"]), _u16(m.get("ch")), _tenths(m.get("strength_db")),
-                _u16(m.get("age_s"), 1000), RULES.index(m.get("rule")) if m.get("rule") in RULES else 0)
+                _u16(m.get("age_s"), 1000), (RULES.index(m.get("rule")) if m.get("rule") in RULES else 0)
+                | (CALL_BIT if m.get("call") is True else 0))
                 for m in chunk)
             frames.append(self._frame(MATCHES, bytes([len(chunk)]) + rows))
         return frames
@@ -356,7 +358,8 @@ def decode(frame: bytes, key: bytes) -> dict:
     rows = [row.unpack_from(body, 1 + i * row.size) for i in range(body[0])]
     if kind == MATCHES:
         out["matches"] = [{"key": k.hex(), "ch": ch, "strength_db": _from_tenths(s), "age_s": age / 1000,
-                           "rule": RULES[rule] if rule < len(RULES) else None}
+                           "rule": RULES[rule & ~CALL_BIT] if rule & ~CALL_BIT < len(RULES) else None,
+                           "call": bool(rule & CALL_BIT)}
                           for k, ch, s, age, rule in rows]
     else:
         out["channels"] = [{"ch": ch, "freq_mhz": freq / 1e4, "strength_db": _from_tenths(s), "age_s": age / 10,
@@ -497,7 +500,7 @@ def parity_fixture() -> dict:
     matches = [{"id": "20261122-150122-000000Z_watch_382.5MHz/9f2c", "ch": 154, "strength_db": 55.2, "age_s": 0.12,
                 "rule": "standard"},
                {"id": "20261122-150122-000000Z_watch_382.5MHz/a03e", "ch": 9, "strength_db": None, "age_s": 1.5,
-                "rule": "coherent"}]
+                "rule": "coherent", "call": True}]
     channels = [{"ch": 154, "id": matches[0]["id"], "freq_mhz": 383.8625, "strength_db": 55.2, "age_s": 0.1,
                  "hits_60s": 3, "activity": "active", "approx_time": False, "rising": True, "call": False},
                 {"ch": 9, "id": matches[1]["id"], "freq_mhz": 380.2375, "strength_db": None, "age_s": 1.5,

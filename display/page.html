@@ -633,6 +633,9 @@
   }
   const LINK_LOST_MS = 6000;     // no message for this long: the link is down, whatever the last state said
   const REOPEN_MS = 9000;        // a silent stream is reopened (a half-open mobile socket never errors)
+  // The server sends something at least every 2 s. After this long without, ask over another connection, at most
+  // every HEDGE_EVERY_S: after a gap in coverage the stream's own connection can stay silent for seconds.
+  const HEDGE_MS = 2500, HEDGE_EVERY_S = 2;
   const CLEAR_MS = 20000;        // after this, stale bars are removed entirely
   const CAR_STALE_S = 8;         // the server has heard nothing from the car for this long (4 missed pushes)
   const CHIME_MAX_AGE_S = 10;    // never chime for a burst older than this, measured end to end
@@ -827,7 +830,7 @@
       remember(x.id);
       noteRecognised(x, m);
       waitingMatches.push({x, frame: m, scope});
-      if (waitingMatches.length > 20) waitingMatches.shift();
+      if (waitingMatches.length > 120) waitingMatches.shift();      // as many as the server keeps
     }
   }
   // Optional alert-rate control: only chime for a channel that matched at least twice
@@ -845,7 +848,7 @@
 
   const isUrgent = x => cfg.urgent && x.strength_db != null && x.strength_db >= URGENT_DB;
   // What the alert bar and drive mode show: the sound that played, not a vehicle.
-  function played(kind, x) { lastAlert = { kind, ch: x.ch, db: x.strength_db, at: performance.now() }; soundsPlayed++; }
+  function played(kind, x, age) { lastAlert = { kind, ch: x.ch, db: x.strength_db, age, at: performance.now() }; soundsPlayed++; }
 
   function playCandidate(p) {
     if (!p) return;                     // nothing was waiting; there is nothing to explain
@@ -867,26 +870,26 @@
     if (callTier) {
       if (now - (lastCall[p.x.ch] ?? -1e12) < CALL_GAP_CHANNEL_MS) return silent("this channel's call tone played under 60 s ago");
       if (now - lastAnyBeep < CALL_GAP_ANY_MS) return silent("another sound played under 15 s ago");
-      callTone(); lastCall[p.x.ch] = lastAnyBeep = now; silent(""); played("Call tone", p.x);
+      callTone(); lastCall[p.x.ch] = lastAnyBeep = now; silent(""); played("Call tone", p.x, age);
       return;
     }
     if (isUrgent(p.x)) {
       // Skips the 30 s and 6 s chime limits, which would hide repeated strong bursts.
       // A sound inside the gap is dropped, never queued to play late.
       if (now - lastAnyBeep < URGENT_MIN_GAP_MS) return silent("another sound played under 1 s ago");
-      urgentBeep(); lastBeep[p.x.ch] = lastAnyBeep = now; silent(""); played("Urgent beep", p.x);
+      urgentBeep(); lastBeep[p.x.ch] = lastAnyBeep = now; silent(""); played("Urgent beep", p.x, age);
       return;
     }
     if (now - (lastBeep[p.x.ch] ?? -1e12) < 30000) return silent("this channel chimed under 30 s ago");
     if (now - lastAnyBeep < 6000) return silent("another chime played under 6 s ago");
-    chime(); lastBeep[p.x.ch] = lastAnyBeep = now; silent(""); played("Chime", p.x);
+    chime(); lastBeep[p.x.ch] = lastAnyBeep = now; silent(""); played("Chime", p.x, age);
   }
   function flushMatches() {
     if (!live()) {
       pendingChime = null;
-      // Only the initial clock probe may defer fresh matches. A stopped/stale
-      // detector, link loss or subsequent loss of timing discards them.
-      if (clockSync || authFailed || document.hidden || sinceRx() * 1000 > LINK_LOST_MS ||
+      // Only a clock probe may defer fresh matches: the first, or a new one after a gap that outlasted the last.
+      // A stopped/stale detector or link loss discards them.
+      if (clockReady() || authFailed || document.hidden || sinceRx() * 1000 > LINK_LOST_MS ||
           !["running", "degraded"].includes(msg?.state?.detector?.state)) waitingMatches = [];
       return;
     }
@@ -946,7 +949,18 @@
   function pick(channels) {
     const rows = channels.map(r => ({ ...r, age: ageNow(r) })).filter(r => r.age <= 60);
     rows.sort((a, b) => ((b.age < 15) - (a.age < 15)) || ((b.strength_db ?? -1e9) - (a.strength_db ?? -1e9)) || (a.age - b.age));
-    return rows;
+    return holdBeep(rows);
+  }
+
+  // After a chime or urgent beep, that channel stays first for 10 s at the strength that beeped, as in the apps: a
+  // channel carries only its newest burst, often a weaker one seconds later. A louder burst replaces it at once.
+  const BEEP_HOLD_S = 10;
+  function holdBeep(rows) {
+    const a = lastAlert, since = a ? (performance.now() - a.at) / 1000 : Infinity;
+    const i = since < BEEP_HOLD_S && a.kind !== "Call tone" ? rows.findIndex(r => r.ch === a.ch) : -1;
+    if (i < 0) return rows;
+    const [row] = rows.splice(i, 1);
+    return [(row.strength_db ?? -1e9) >= a.db ? row : { ...row, strength_db: a.db, age: a.age + since }, ...rows];
   }
 
   function renderMeters(shown, grey) {
@@ -1486,20 +1500,32 @@
     if (AbortSignal.timeout) return AbortSignal.timeout(ms);
     const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal;
   }
-  let es = null, openedAt = 0, probing = false, lastProbeAt = -Infinity;
-  async function probe() {                                       // why did the stream fail?
+  let es = null, openedAt = 0, streamAliveAt = 0, emptyOpens = 0, probing = false, lastProbeAt = -Infinity;
+  // The tighter of two upper bounds: the one in use, plus 1 ms/s for drift, and the new sample's; a slow request
+  // no longer makes everything look older than it is. The old bound goes when it is below what the new sample
+  // proves possible: one of the clocks then stood still (a phone that slept).
+  function betterClock(old, m, begin, end) {
+    const wall = Date.now() / 1000, fresh = {boot: m.boot, upper: m.server_mono_s - begin, at: end, wall};
+    if (!old || old.boot !== m.boot || end < old.at || end - old.at > CLOCK_TTL_S) return fresh;
+    if (Math.abs((wall - old.wall) - (end - old.at)) > 0.2) return fresh;       // this clock stood still meanwhile
+    const aged = old.upper + (end - old.at) * 0.001;
+    return aged < fresh.upper && aged >= m.server_mono_s - end ? {...fresh, upper: aged} : fresh;
+  }
+  async function probe(hedging = false) {                                       // why did the stream fail?
     if (probing || demo || authFailed) return; probing = true;
     const begin = performance.now() / 1000;
     lastProbeAt = begin;
     try {
-      const r = await fetch("/api/state", { cache: "no-store", credentials: "same-origin", signal: timeoutSignal(4000) });
+      const r = await fetch("/api/state", { cache: "no-store", credentials: "same-origin", signal: timeoutSignal(hedging ? 2500 : 4000) });
       if (r.status === 401) { authFailed = true; clearSound(); if (es) { es.close(); es = null; } render(); return; }
       if (r.ok && !demo) {
         const m = await r.json(), end = performance.now() / 1000;
         if (Number.isFinite(m.server_mono_s) && typeof m.boot === "string" &&
             !retiredBoots.has(m.boot) && end - begin <= 4) {
           const floor = msg && clockReady() ? elapsed(msg) : 0;
-          clockSync = {boot: m.boot, upper: m.server_mono_s - begin, at: end};
+          clockSync = betterClock(clockSync, m, begin, end);
+          // The server answers and the stream still says nothing: that connection is stuck, open another.
+          if (hedging && es && mayReopen()) openStream();
           if (msg && msg.boot === m.boot) { msg.ageFloor = floor; msg.acceptedAt = performance.now(); }
           accept(m); flushMatches(); render();
         }
@@ -1507,12 +1533,19 @@
     } catch (_) { /* network: the watchdog and EventSource retry handle it */ }
     finally { probing = false; }
   }
+  // Each stream in a row that brought nothing gets longer, so a slow link, or a server with no stream left, is not
+  // asked every 2 s for good. As LinkTracker.mayReopen in the apps.
+  function mayReopen() {
+    const now = performance.now();
+    return now - streamAliveAt > HEDGE_MS &&
+      (!emptyOpens || now - openedAt >= Math.min(20000, HEDGE_MS * 2 ** (emptyOpens - 1)));
+  }
   function openStream() {
     if (authFailed || !window.EventSource) return;
     if (es) es.close();
-    openedAt = performance.now();
+    openedAt = streamAliveAt = performance.now(); emptyOpens++;
     es = new EventSource("/api/stream");
-    es.onmessage = e => { if (demo) return; try { accept(JSON.parse(e.data)); } catch (_) {} };
+    es.onmessage = e => { streamAliveAt = performance.now(); emptyOpens = 0; if (demo) return; try { accept(JSON.parse(e.data)); } catch (_) {} };
     es.onerror = () => { probe(); };
   }
   async function pollOnce() {                                    // only without EventSource
@@ -1524,7 +1557,12 @@
       if (silentMs > REOPEN_MS && performance.now() - openedAt > REOPEN_MS) openStream();
     }
     if (!window.EventSource) pollOnce();
-    else if (performance.now() / 1000 - lastProbeAt >= CLOCK_REFRESH_S) probe();
+    else {
+      const sinceProbe = performance.now() / 1000 - lastProbeAt;
+      // An older server (no recent_s) passes on only the newest push: going around its stream could skip a match.
+      if (!document.hidden && msg?.recent_s && performance.now() - streamAliveAt > HEDGE_MS && sinceProbe >= HEDGE_EVERY_S) probe(true);
+      else if (sinceProbe >= CLOCK_REFRESH_S) probe();
+    }
   }
 
   // Demo: one channel slowly strengthens green -> yellow -> red over ~50 s, two others idle.

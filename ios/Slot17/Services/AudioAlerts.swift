@@ -41,8 +41,11 @@ final class AudioAlerts {
     private var styleToken = 0
     private var rebuildAfterSwitch = false
     private var generation = 0
-    /// An urgent beep that arrived during a chime in a mode that re-activates the session. Plays right after it.
-    private var urgentWaiting = false
+    /// An alert that arrived during another sound in a mode that re-activates the session. Plays right after it:
+    /// an urgent beep after any sound, the others only after the short answer to a tap.
+    private var waiting: SoundKind?
+    /// The sound the session is re-activated for now.
+    private var underway: SoundKind?
     private let peakLock = NSLock()
     private var outputPeak: Float = 0
     /// Sounds scheduled and not finished. They play one after another, so this limits any backlog.
@@ -135,7 +138,7 @@ final class AudioAlerts {
     func disarm(_ why: String) {
         guard armed else { return }
         armed = false
-        urgentWaiting = false
+        waiting = nil
         styleToken += 1
         switching = false
         interrupted = false
@@ -165,18 +168,24 @@ final class AudioAlerts {
         }
         #endif
         if switching {
-            if kind == .urgent {
-                urgentWaiting = true
-                return nil
+            guard kind == .urgent || (underway == .marked && kind != .marked && waiting == nil) else {
+                return "the previous sound is still playing"
             }
-            return "the previous sound is still playing"
+            if kind == .urgent, let replaced = waiting, replaced != .urgent {
+                DispatchQueue.main.async { [weak self] in self?.onResult(.failed(replaced, "an urgent beep took its place")) }
+            }
+            waiting = kind
+            return nil
         }
-        if style == .mix || kind == .linkLost || kind == .marked {
+        // The answer to a tap takes the voice-prompt route too when that is chosen: over the music it came 1.5 s after
+        // the tap on CarPlay (15 December 2026), against about 0.2 s for the beeps.
+        if style == .mix || kind == .linkLost || (kind == .marked && style != .prompt) {
             return start(kind, then: nil)
         }
         // Ducking begins when a session activates and must last only seconds (Apple), so the
         // session is re-activated around the sound and the long-held one stays plain mixable.
         switching = true
+        underway = kind
         do {
             engine.stop()
             try session.setActive(false)
@@ -200,15 +209,18 @@ final class AudioAlerts {
             guard let self, self.styleToken == token else { return }
             self.styleToken += 1
             self.restoreAfterStyle()
-            if self.urgentWaiting {
-                self.urgentWaiting = false
-                if let refused = self.play(.urgent) { self.log("PROBLEM urgent not played after the chime: \(refused)") }
+            if let next = self.waiting {
+                self.waiting = nil
+                if let refused = self.play(next) {
+                    self.log("PROBLEM \(next.rawValue) not played after the \(kind.rawValue): \(refused)")
+                    self.onResult(.failed(next, refused))
+                }
             }
         }
         // Give the music a moment to dip, or the first pulse lands on full-volume music. This was 0.4 s
         // for every sound; on the 12 November drive that was a fifth of the whole delay from burst to
-        // beep. The urgent beep is loud enough to start almost at once.
-        let leadIn = kind == .urgent ? 0.05 : 0.15
+        // beep. The urgent beep is loud enough to start almost at once, and a tap wants its answer at once.
+        let leadIn = kind == .urgent || kind == .marked ? 0.05 : 0.15
         DispatchQueue.main.asyncAfter(deadline: .now() + leadIn) { [weak self] in
             guard let self, self.styleToken == token else { return }
             if let refused = self.start(kind, then: finish) {

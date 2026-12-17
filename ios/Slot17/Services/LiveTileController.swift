@@ -110,16 +110,20 @@ final class LiveTileController {
     func update(_ state: LiveTileState) {
         guard isRunning else { return }
         let now = Mono.now()
-        guard policy.shouldSend(state, now: now) else { return }
-        let changed = state != policy.sent
-        policy.didSend(state, now: now)
+        // Checked at every tick: what waits behind a hung update may be a beep, and the next ordinary update
+        // can be 15 s away.
+        var waited = false
         if inFlight, now - sendStartedAt > Self.sendGivesUpAfter {
             note(String(format: "PROBLEM live activity: an update has not returned after %.0f s, moving on", now - sendStartedAt))
             inFlight = false
             // What waited behind the hung update is older than this one, and must not follow it.
+            waited = queued != nil
             queued = nil
             queuedChanged = false
         }
+        guard waited || policy.shouldSend(state, now: now) else { return }
+        let changed = waited || state != policy.sent
+        policy.didSend(state, now: now)
         if inFlight {
             queued = state
             queuedChanged = queuedChanged || changed

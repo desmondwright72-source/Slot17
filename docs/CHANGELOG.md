@@ -2,6 +2,130 @@
 
 What changed, why, and what was tried and left out. Newest first. Figures come from our own car, receiver and drives; yours will differ.
 
+## 1.10.0, iPhone app 1.10.5, Android app 1.12.5: radios that are switched on but silent, and more of the bursts (17 December 2026)
+
+Why: the detector only looked for bursts with a training word, of at least 4 ms. A TETRA radio that is switched on but
+not talking still keeps its transmitter tuned: EN 300 392-2 (9.4.4.2.2, 23.4.5) has it send a short unmodulated burst,
+which on our recordings comes back every 4.08 s. It has no training word and lasts about 2 ms, so it was thrown away
+twice over. `docs/design/TETRA-SIGNALS.md` §6 said there was nothing every 4 seconds; that was wrong and is corrected.
+
+Measured by replaying 98 of our recordings of 6 s each through the detector of 1.9.18 and this one, and the same
+recordings backwards as a control, which can contain no real burst:
+
+| | 1.9.18 | 1.10.0 |
+|---|---|---|
+| Recordings with anything shown | 60 | 84 |
+| Channels shown, all recordings together | 97 | 196 |
+| Matches (a channel in a window) | 257 | 280 |
+| Matches lost, or counted twice | | 0 |
+| Pulses | | 232 |
+| Matches and pulses in the backward recordings | | 0 |
+
+- **Pulses of silent radios** (`p0/pulse.py`). Each is judged alone on five things: level (15 dB), length (1.6 to
+  2.7 ms at half amplitude), one clean tone, that tone 2,250 Hz below the channel's centre, and quiet channels beside
+  it. A pulse is a **bar without a sound** on the phone, the web page and the car screen. It is not a match: it is not
+  counted as one, and no alert, push message or frequency correction uses it. A channel's bar changes at most every
+  10 s unless a pulse is 3 dB louder. `events.jsonl` has them as `event_type: pulse`, the heartbeat and `summary.json`
+  as `pulses`. They need the receiver's frequency, so with a new receiver they start once the detector has learned it
+  from a few strong matches.
+- **Bursts cut short.** A strong burst that fades for a moment got too short an envelope, and its training word was
+  looked for in the wrong place. A burst that stands out by 10 dB now gets a second look at the two lengths of the
+  standard, and at the stretch the first stage saw. The rules for a match are the same.
+- **Weak bursts that dip under the threshold.** The four channels whose power over a whole burst's length stands out
+  most are examined as well, after the normal candidates. One that isn't recognised leaves no trace. Not on a
+  Raspberry Pi 4, which needs the time for the windows themselves.
+- **The strongest burst first.** A channel with several bursts in a window showed the level of the first one
+  recognised, up to 16 dB below the strongest. The bursts are now examined strongest first; 46 of the 257 matches
+  show at least 1 dB more, 21 at least 3 dB.
+- **Channels 159 and 160 hear again.** The Airspy's own clock has a line at 384.000 MHz, exactly between them, which
+  raised their quiet level by 14 and 11 dB. It is now taken out of both (`channelize.quiet_line`); they are within 2 dB
+  of the other channels.
+- **The call tone plays.** The apps and the web page have had a soft tone for a signal in a call pattern since 1.2.0,
+  but the Pi's publisher left that mark out of each match, so it never sounded. It now goes along, over the server and
+  over Bluetooth (the high bit of a match's rule byte; older apps show no rule for such a match over Bluetooth).
+- **Off-channel matches are refused.** Once the receiver's frequency is known, a match more than 1.5 kHz from its
+  channel is a mirror image or chance: 2 of 18,891 matches on our drives, both about 3.2 kHz off.
+- **Mobile-network blocks are examined last.** 4G near the receiver lights up 180 to 360 kHz at once; a candidate made
+  only of that no longer goes before others.
+
+Tried and left out: filling every one-column gap (twice the candidates for one more match); looser limits for the extra
+stretches, or eight instead of four (no more matches); a sound for pulses (from 55 dB
+it would raise the moments that beep with nothing in sight from 3 to 31%); watching half the band at a time (loses about a quarter).
+
+## 1.9.18, iPhone app 1.10.4, Android app 1.12.4: back sooner after a gap in mobile coverage (16 December 2026)
+
+Why: on two drives on 15 December 99 of 1,201 matches reached the phone over 2 s late, at 28 moments, up to 7.3 s. The
+detector took at most 0.80 s of it. Against the car computer's own push times about half of the moments were on its 4G
+side; at the others every push that minute took under half a second, and the phone's own mobile data was late. None of
+the matches was lost. A cell change of the 4G stick explains nothing: 16 of 21 late moments had one within 35 s, and so
+did 78% of random moments.
+
+Measured with the real server and publisher, each in its own network namespace on the car computer, 20 ms each way, and
+everything dropped for 1.5, 3 or 5 s on one side, four times each. The phone is a model of the apps' link rules:
+
+| Gap on | Back after, before | Back after, now | Matches that never arrived, before | Now |
+|---|---|---|---|---|
+| the car computer's side | 0.3 to 0.9 s | 0.2 to 0.9 s | 0 | 0 |
+| the phone's side | 0.3 to 1.2 s | 0.1 to 0.6 s | 76 of 705 | 0 |
+| the phone's side, with a new address after it | 0.3 to 6.8 s | 0.1 to 2.7 s | 405 of 706 | 0 |
+
+The old code's losses differ from run to run: a repeat of its 1.5 s case on the phone's side lost none. The gap itself
+stays: with one network, nothing arrives while there is no coverage.
+
+- **Nothing is lost after a gap.** A reopened stream, and the apps' own request for the time, used to carry only the
+  newest push; matches in the pushes between were gone, and messages still underway were refused as older. The server
+  now keeps the last 12 s of matches (at most 120; the busiest 12 s of those drives had 63) and gives each stream what
+  came after its last message.
+- **TCP tries again sooner** (`recover_quickly` in the server and the publisher). It doubles its wait after every
+  unanswered resend; with little data underway the first waits now stay equal, and on Linux 6.15 or later no wait is
+  over 1 s. The server drops a connection whose data goes unacknowledged for about 15 s instead of 15 minutes, so a
+  phone that changed networks no longer holds one of the eight streams for long.
+- **Both apps and the web page ask around** when nothing has come for 2.5 s (the server sends at least every 2 s): the
+  state over a new connection, and if that answers, a new stream. They waited 9 s before. Streams that bring nothing
+  are opened less and less, up to every 20 s. With an older server, which passes on only its newest push, they wait as
+  before.
+- **A match that arrives first after a gap of over 30 s** waits for the new clock check instead of being thrown away.
+- **Ages are no longer too high after a slow request.** The newest clock check always won, so one that took 3 s made
+  every signal look up to 3 s older for the next 10 s. The tighter bound now stays for up to 30 s, with 1 ms/s for
+  drift, unless the new check proves it impossible.
+- Also since 1.9.17: two RTL-SDRs that both have serial 00000002 are told to give one 00000003, and the detector's log
+  says "not on USB" when the wait for the receiver runs out.
+- Detection, and when a beep sounds, are unchanged.
+
+## iPhone app 1.10.3, Android app 1.12.3 and the web page: the screen shows what beeped (16 December 2026)
+
+Why: on the CarPlay tile a beep came with red that turned yellow within seconds, red came with a bell and no sound, and
+on long drives the tile ran behind the beeps. Found in the app's logs of 24 November to 15 December and 1,201 matches
+of two drives:
+
+- A channel carries only its newest burst. A beep at 55 dB followed 2 s later by a burst of 14.8 dB on the same channel
+  showed 14.8 dB.
+- The tile's bell followed the strength, not the sound: of 66 matches at the red level on 15 December, 31 beeped.
+- On every long drive iOS reported every tile update back until about 240, 20 to 36 minutes in, and then about 4 a
+  minute of the 6 to 21 sent. Not time or temperature, and not a strict rule: on 27 November it eased again. Apple
+  documents a budget for push updates only. The 1.5.0 entry's "not expected to be throttled" was wrong for long drives.
+- CarPlay reported one tap on **Saw police** two to six times within a second. It was counted once, but the short sound
+  played twice, and finished 1.7 s after the tap.
+
+Changed:
+
+- **Both apps and the web page (with drive mode):** after a chime or an urgent beep, that channel stays first for 10 s
+  at the strength that beeped. A louder burst on it shows at once. `Meters.holdBeep`, and `holdBeep` in page.html.
+- **iPhone tile:** the bell means that a sound played for this signal; red without a sound gets the crossed-out speaker.
+  The small tile's last line names the channel that beeped.
+- **iPhone tile, fewer updates:** beeps, a step up to red or STRONG, sightings and problems still go at once. Other
+  changes go every 15 s (`tile_gap_s` can make that longer, not shorter) and the keep-alive every 60 s. In a replay of
+  180 logged beeps that is 2.6 updates a minute instead of 5.6, 2 beeps instead of 22 shown over 2 s late, and no drive
+  past 240. The replay is a model and sends about a fifth fewer updates than the app does.
+  **The cost:** "Not updating" appears after 130 s instead of 45 s if iOS stops the app.
+- **iPhone and Android:** one answer per tap. On iPhone with **Voice prompt** it takes the same fast route as the beeps;
+  an alert during it plays right after it.
+- **iPhone:** taps saved while the app was closed are counted once too; a beep waiting behind a tile update that never
+  returned goes out after 5 s; a beep found by the link's own check updates the tile at once.
+- Not changed: the detector, when a beep sounds, and the car computer's software.
+- Tests: `HoldBeepTests`, `LiveTilePolicyTests`, `MetersTest`,
+  `test_the_meter_keeps_the_beeps_reading_for_ten_seconds`.
+
 ## 1.9.17: bias-T can be switched on, for an LNA fed through the antenna cable (10 December 2026)
 
 Why: users with an LNA that takes its power up the antenna cable asked whether Slot17 switches the bias-T on. It
@@ -1229,7 +1353,7 @@ The car computer and server are unchanged; this is the iPhone app only.
 - **"+2" after the channel** when other channels were heard in the last minute, so the tile tells you that more is going on than the one channel it shows.
 - **While nothing is heard, the tile says which channel it heard last and counts up from then** ("Last L60 2:13"), for up to 30 minutes, instead of only "Listening". The clock counts on the phone by itself, so this costs no updates.
 - **"Car data late"** in amber when the car's newest data is more than 5 s old but not yet lost (the car pushes at least every 2 s). It clears below 3.5 s, so it does not flicker. It shows that what the tile shows may be behind, before the tile changes to *No link*.
-- **Sent sooner**: a step up in colour (for example from silent to chime level), a call starting and data turning late now go to the tile at once, instead of waiting up to `tile_gap_s` (3 s). Stepping down still waits. *Why this is safe:* in 3,481 logged drive minutes iOS took on every update the app sent except in 12 minutes, at up to 12 a minute, so sending a few more urgent ones is not expected to be throttled.
+- **Sent sooner**: a step up in colour (for example from silent to chime level), a call starting and data turning late now go to the tile at once, instead of waiting up to `tile_gap_s` (3 s). Stepping down still waits. *Why this is safe:* in 3,481 logged drive minutes iOS took on every update the app sent except in 12 minutes, at up to 12 a minute, so sending a few more urgent ones is not expected to be throttled. (Wrong for long drives: see iPhone app 1.10.3.)
 - **A widget tap answers with context**: "You marked: Police · L60 12 s before" names the channel heard nearest the tap (within 2 minutes). The text stays fixed once shown, even if a later burst arrives.
 
 ### The app's own screen

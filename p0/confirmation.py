@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 import examine
+import phy
 
 PAD_S = 0.006
 MAX_BURSTS = 6
@@ -32,14 +33,31 @@ def burst_pairs(hit):
     if len(expanded) > MAX_BURSTS:
         # Bursts away from a broadband moment are kept before the ones inside it.
         shared = set(hit.get("coincident_burst_starts_s") or ())
+        strongest = _strongest(hit, expanded)
         clean = [p for p in expanded if p[0] not in shared]
         if shared and 0 < len(clean) < len(expanded):
             rest = [p for p in expanded if p[0] in shared]
             expanded = sorted(_spread(clean, MAX_BURSTS) + _spread(rest, MAX_BURSTS - min(len(clean), MAX_BURSTS)))
         else:
-            # Even coverage avoids always choosing the strongest/earliest repeated burst.
+            # Even coverage in time.
             expanded = _spread(expanded, MAX_BURSTS)
+        if strongest is not None and strongest not in expanded:
+            expanded = sorted(expanded[:-1] + [strongest])
     return expanded
+
+
+def peaks(hit):
+    """{burst start: its peak in dB}, for hits that carry them (detect.py, since 1.10.0)."""
+    levels = hit.get("burst_peaks_db") or []
+    pairs = hit.get("burst_intervals_s") or []
+    return {a: p for (a, _), p in zip(pairs, levels)} if len(levels) == len(pairs) else {}
+
+
+def _strongest(hit, pairs):
+    """The strongest burst that isn't in a broadband moment, or None when no levels are known."""
+    level, shared = peaks(hit), set(hit.get("coincident_burst_starts_s") or ())
+    own = [p for p in pairs if p[0] in level and p[0] not in shared]
+    return max(own, key=lambda p: level[p[0]]) if own else None
 
 
 def _spread(items, count):
@@ -77,9 +95,12 @@ def confirm(iq, fs, centre_hz, hit, selected_index=None):
             continue
         bb, rate = tune(iq[lo:hi], fs, centre_hz, target)
         r = examine.analyse(bb, rate)
-        for burst in r['phy']['bursts']:
-            if burst['accepted'] and 'matched_burst' not in hit:
-                # Select the first matched envelope, not an unrelated early energy burst.
+        if HINT and not r["accepted"]:
+            _look_at_interval(r, bb, rate, hit, lo / fs)
+        matched = [b for b in r['phy']['bursts'] if b['accepted']]
+        if matched and 'matched_burst' not in hit:
+            # The strongest matched envelope, never an unrelated energy burst that happens to be near.
+            for burst in [max(matched, key=lambda b: _power(bb, b))]:
                 hit['matched_burst'] = {
                     'start_s': lo / fs + burst['start_sample'] / rate,
                     'stop_s': lo / fs + burst['stop_sample'] / rate,
@@ -91,7 +112,6 @@ def confirm(iq, fs, centre_hz, hit, selected_index=None):
                     'carrier_noise_hz': burst.get('carrier_noise_hz'),
                     'timing_basis': 'matched narrowband envelope',
                 }
-                break
         reports.append(r)
         chunks.append(bb)
         segments.append({"offset": cursor, "count": len(bb),
@@ -113,6 +133,26 @@ def confirm(iq, fs, centre_hz, hit, selected_index=None):
     return samples, {"format": "complex64_le", "sample_rate_hz": examine.CHANNEL_FS,
                      "tuning_hz": target, "segments": segments,
                      "original_sample_rate_hz": fs, "centre_hz": centre_hz}
+
+
+HINT = True
+
+
+def _look_at_interval(report, bb, rate, hit, began_s):
+    """The candidate's own interval, as the power grid saw it, when the envelopes found in `bb` gave no match."""
+    for a, b in burst_pairs(hit):
+        start, stop = int((a - began_s) * rate), int((b - began_s) * rate)
+        if start >= 0 and stop <= len(bb) and abs(a - began_s - PAD_S) < 1e-3 and 0.004 <= b - a <= 0.016:
+            e = phy.inspect_burst(bb, rate, start, stop)
+            if e["accepted"]:
+                e["second_look"] = True
+                report["phy"]["bursts"].append(e)
+                report["phy"].update(accepted=True, matched_bursts=1)
+                report["accepted"] = True
+
+
+def _power(bb, burst):
+    return float(np.mean(np.abs(bb[burst['start_sample']:burst['stop_sample']]) ** 2))
 
 
 def replay(samples, metadata):

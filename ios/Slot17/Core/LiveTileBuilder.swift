@@ -96,6 +96,14 @@ enum LiveTileBuilder {
                 case .grey: state.tone = .none
                 }
             }
+            if let alert = i.lastAlert, alert.sound == .urgent || alert.sound == .chime, alert.channel == top.ch {
+                let since = i.now.timeIntervalSince(alert.at)
+                let itsBurst = alert.at.addingTimeInterval(-alert.age)
+                if (since >= 0 && since < Meters.beepHold) || i.topBurstID == alert.id
+                    || abs(exact.timeIntervalSince(itsBurst)) < 0.5 {
+                    state.beeped = true
+                }
+            }
             state.call = top.call ? true : nil
             state.rising = top.rising ? true : nil
             state.others = i.othersActive > 0 ? i.othersActive : nil
@@ -182,29 +190,38 @@ struct SoftwareNoteSeen {
 
 /// When to send an update: at once for what matters, otherwise sparingly. The tile's clocks count
 /// up on the device by themselves, so time passing never needs an update.
+///
+/// Sparingly, because iOS stops keeping up: on every long drive from 24 November to 15 December 2026 it reported
+/// every update back until about 240, 20 to 36 minutes in, and then about 4 a minute, so beeps reached the tile late.
+/// Apple documents no such limit for updates made by the app itself.
 struct LiveTilePolicy {
-    /// Ordinary changes (another dB, another channel, another burst) at most this often. Matches
-    /// `display/app-config.json`'s `tile_gap_s` (3 s) when running without a server; the server can change it.
-    var minInterval: TimeInterval = 3
+    /// Ordinary changes (another dB, another channel, a quieter colour) at most this often.
+    static let ordinaryGap: TimeInterval = 15
+    /// The server's `tile_gap_s` can make this longer, never shorter than `ordinaryGap`.
+    var minInterval: TimeInterval = ordinaryGap {
+        didSet { if minInterval < Self.ordinaryGap { minInterval = Self.ordinaryGap } }
+    }
     /// A periodic update just to move the stale date on, so the tile can say "not updating" honestly.
-    static let keepAlive: TimeInterval = 20
-    /// The tile shows "Not updating" if nothing arrives for this long.
-    static let staleAfter: TimeInterval = 45
+    static let keepAlive: TimeInterval = 60
+    /// The tile shows "Not updating" if nothing arrives for this long: two missed keep-alives.
+    static let staleAfter: TimeInterval = 130
 
     private(set) var sent: LiveTileState?
     private(set) var sentAt: TimeInterval = -.infinity
 
-    /// Changes that may not wait: a new beep, another phase, STRONG on or off, a new sighting, a louder
-    /// colour, a call starting, car data turning late.
+    /// Changes that may not wait: a new beep, a problem or its end, a step up to red or STRONG, a new sighting,
+    /// news about the software, car data turning late. The rest can: quieter colours, calls, signal or no signal.
     static func isUrgent(_ old: LiveTileState?, _ new: LiveTileState) -> Bool {
         guard let old else { return true }
-        return old.phase != new.phase || old.lastAlert != new.lastAlert
-            || (old.tone == .strong) != (new.tone == .strong) || old.demo != new.demo
-            || (new.mark != nil && old.mark != new.mark) || old.software != new.software
-            || (new.phase == .signal && new.tone.rank > old.tone.rank)
-            || (new.call == true && old.call != true)
+        return isProblem(old.phase) != isProblem(new.phase) || (isProblem(new.phase) && old.phase != new.phase)
+            || (new.lastAlert != nil && old.lastAlert != new.lastAlert) || old.demo != new.demo
+            || (new.mark != nil && old.mark != new.mark)
+            || (new.software != nil && old.software != new.software)
+            || (new.phase == .signal && new.tone.rank >= LiveTileState.Tone.chime.rank && new.tone.rank > old.tone.rank)
             || (new.slow == true && old.slow != true)
     }
+
+    private static func isProblem(_ phase: LiveTileState.Phase) -> Bool { phase != .signal && phase != .listening }
 
     func shouldSend(_ new: LiveTileState, now: TimeInterval) -> Bool {
         if Self.isUrgent(sent, new) { return true }
@@ -224,7 +241,7 @@ struct LiveTilePolicy {
 }
 
 extension LiveTileState.Tone {
-    /// Louder colours rank higher; a step up is sent at once.
+    /// Louder colours rank higher; a step up to red or STRONG is sent at once.
     var rank: Int {
         switch self {
         case .none: return 0

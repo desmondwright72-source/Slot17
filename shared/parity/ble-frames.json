@@ -29,7 +29,7 @@
     },
     {
       "name": "matches",
-      "hex": "010207b0075102000000028a81a209287b91709a002802780001e226d52e2585f5ae09000080dc0503c0bd843320c09f52",
+      "hex": "010207b0075102000000028a81a209287b91709a002802780001e226d52e2585f5ae09000080dc058304a52e1fdda310b6",
       "decoded": {
         "kind": "matches",
         "boot": 1359458311,
@@ -40,14 +40,16 @@
             "ch": 154,
             "strength_db": 55.2,
             "age_s": 0.12,
-            "rule": "standard"
+            "rule": "standard",
+            "call": false
           },
           {
             "key": "e226d52e2585f5ae",
             "ch": 9,
             "strength_db": null,
             "age_s": 1.5,
-            "rule": "coherent"
+            "rule": "coherent",
+            "call": true
           }
         ]
       }
@@ -238,7 +240,7 @@
       "hex": "011007b00751040000000100798733d94664753b"
     }
   ],
-  "tampered": "010207b0075102000000028a80a209287b91709a002802780001e226d52e2585f5ae09000080dc0503c0bd843320c09f52",
+  "tampered": "010207b0075102000000028a80a209287b91709a002802780001e226d52e2585f5ae09000080dc058304a52e1fdda310b6",
   "match_keys": [
     {
       "id": "20261122-150122-000000Z_watch_382.5MHz/9f2c",

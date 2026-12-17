@@ -30,6 +30,8 @@ struct MeterRow: Identifiable, Equatable {
     var rising: Bool = false
     /// A call pattern (normal bursts on every frame) on this channel in the last 10 s.
     var call: Bool = false
+    /// Shows the burst that beeped, not the channel's newest one (`Meters.holdBeep`).
+    var held: Bool = false
     var id: Int { ch }
     /// An aircraft's channel (1.8.0): a radio in the air, not a vehicle on the road.
     var air: Bool { Aircraft.isAir(ch) }
@@ -81,6 +83,26 @@ enum Meters {
             if sa != sb { return sa > sb }
             return a.age < b.age
         }
+    }
+
+    /// After a chime or urgent beep, that channel stays first for this long, at the strength that beeped.
+    static let beepHold: TimeInterval = 10
+
+    /// A channel carries only its newest burst, and 2 s after a beep that is often a weaker one: the bar went from
+    /// red to yellow while the beep still sounded (15 December 2026). A louder burst replaces the beep's at once.
+    static func holdBeep(_ rows: [MeterRow], _ beep: AlertRecord?, now: Date) -> [MeterRow] {
+        guard let beep, beep.sound == .urgent || beep.sound == .chime, let strength = beep.strength else { return rows }
+        let since = now.timeIntervalSince(beep.at)
+        guard since >= 0, since < beepHold, let index = rows.firstIndex(where: { $0.ch == beep.channel }) else { return rows }
+        var out = rows
+        var row = out.remove(at: index)
+        if (row.strength ?? -.infinity) < strength {
+            row.strength = strength
+            row.age = ((beep.age + since) * 2).rounded(.down) / 2
+            row.held = true
+        }
+        out.insert(row, at: 0)
+        return out
     }
 
     static func opacity(_ age: Double) -> Double {

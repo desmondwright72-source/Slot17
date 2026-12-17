@@ -158,7 +158,9 @@ object BluetoothFormat {
                 val strength = tenths(short)
                 val age = u16() / 1000.0
                 val rule = get().toInt() and 0xFF
-                MatchRow(id = "bt:$k", ch = ch, strength = strength, age = age, rule = RULES.getOrNull(rule), key = k)
+                // The high bit: this match sits in a call pattern (software 1.10.0).
+                MatchRow(id = "bt:$k", ch = ch, strength = strength, age = age, call = rule and 0x80 != 0,
+                         rule = RULES.getOrNull(rule and 0x7F), key = k)
             })
             3 -> Frame.Channels(boot, counter, rows(b, body, CHANNEL_BYTES) {
                 val ch = u16()

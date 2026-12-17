@@ -139,8 +139,10 @@ enum BluetoothFormat {
                 let strength = tenths(r.i16())
                 let age = Double(r.u16()) / 1000
                 let rule = Int(r.u8())
-                return MatchRow(id: "bt:" + key, ch: ch, strength: strength, age: age,
-                                rule: rule < rules.count ? rules[rule] : nil, key: key)
+                // The high bit: this match sits in a call pattern (software 1.10.0).
+                let name = rule & 0x7F
+                return MatchRow(id: "bt:" + key, ch: ch, strength: strength, age: age, call: rule & 0x80 != 0,
+                                rule: name < rules.count ? rules[name] : nil, key: key)
             }
             return .matches(boot: boot, counter: counter, matches: matches)
         case 3:

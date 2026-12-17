@@ -186,6 +186,8 @@ def report_health(st):
           f" | backlog {number(hb.get('analysis_backlog_s'))}s | telemetry {number(hb.get('telemetry_seconds'), 4)}s")
     if hb.get('weak_matches') is not None:
         print(f"  of the matched, {hb.get('weak_matches')} by a weak rule")
+    if hb.get('pulses') is not None:
+        print(f"  pulses of idle radios: {hb.get('pulses')}")
     print(f"  confirmation totals: {hb.get('confirmed')} matched | {hb.get('unchecked')} unchecked"
           f" | {hb.get('partial_confirmations')} partial | errors {hb.get('confirm_errors')}")
     if hb.get('unchecked_own_burst') is not None:

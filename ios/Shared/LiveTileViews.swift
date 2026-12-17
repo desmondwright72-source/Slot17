@@ -75,8 +75,8 @@ extension LiveTileState {
         switch tone {
         case .none, .weak: return "antenna.radiowaves.left.and.right"
         case .silent: return "speaker.slash.fill"
-        case .chime: return "bell.fill"
-        case .strong: return "bell.and.waves.left.and.right.fill"
+        case .chime: return beeped == true ? "bell.fill" : "speaker.slash.fill"
+        case .strong: return beeped == true ? "bell.and.waves.left.and.right.fill" : "speaker.slash.fill"
         }
     }
 
@@ -415,7 +415,7 @@ struct LiveTileSmall: View {
                         } else {
                             Image(systemName: "bell.fill")
                         }
-                        Text(alert.urgent ? "Urgent" : "Chime")
+                        Text("\(alert.urgent ? "Urgent" : "Chime") L\(alert.channel)")
                         LiveTileClock(since: alert.at).frame(width: 36, alignment: .leading)
                     }
                     .font(.system(size: 11, weight: .medium))

@@ -30,7 +30,7 @@ final class LiveTileBuilderTests: XCTestCase {
         let plain = LiveTileBuilder.make(input(db: 30))
         XCTAssertNil(plain.call)
         XCTAssertNil(plain.others)
-        XCTAssertTrue(LiveTilePolicy.isUrgent(plain, state), "a call starting goes at once")
+        XCTAssertFalse(LiveTilePolicy.isUrgent(plain, state), "a call starting can wait: updates run out on a long drive")
     }
 
     func testAQuietTileKeepsTheLastChannelHeard() {
@@ -87,6 +87,29 @@ final class LiveTileBuilderTests: XCTestCase {
         louder.tone = .chime
         XCTAssertTrue(LiveTilePolicy.isUrgent(weak, louder))
         XCTAssertFalse(LiveTilePolicy.isUrgent(louder, weak))
+        var weakest = weak
+        weakest.tone = .weak
+        XCTAssertFalse(LiveTilePolicy.isUrgent(weakest, weak), "yellow makes no sound and can wait")
+        var strong = weak
+        strong.tone = .strong
+        XCTAssertTrue(LiveTilePolicy.isUrgent(louder, strong))
+        XCTAssertFalse(LiveTilePolicy.isUrgent(strong, louder), "STRONG going off waits")
+    }
+
+    func testTheBellMeansASoundPlayedForThisSignal() {
+        func at(_ db: Double, alertCh: Int, secondsAgo: Double, burst: String) -> LiveTileState {
+            var i = input(db: db, age: secondsAgo)
+            i.topBurstID = burst
+            i.lastAlert = AlertRecord(id: "s/beeped", at: now.addingTimeInterval(-secondsAgo), channel: alertCh, strength: 41,
+                                      age: 0, sound: .chime, reason: "")
+            if burst != "s/beeped" { i.topHeardAt = now.addingTimeInterval(-1) }
+            return LiveTileBuilder.make(i)
+        }
+        XCTAssertEqual(at(41, alertCh: 154, secondsAgo: 2, burst: "s/beeped").actionSymbol, "bell.fill")
+        XCTAssertEqual(at(41, alertCh: 154, secondsAgo: 30, burst: "s/beeped").actionSymbol, "bell.fill", "still the burst that beeped")
+        XCTAssertEqual(at(41, alertCh: 154, secondsAgo: 30, burst: "s/next").actionSymbol, "speaker.slash.fill",
+                       "red, but kept silent by the gap on its channel")
+        XCTAssertEqual(at(41, alertCh: 60, secondsAgo: 2, burst: "s/next").actionSymbol, "speaker.slash.fill", "another channel beeped")
     }
 
     func testSoftwareNewsIsShownOnceAlsoAcrossLaunches() {
@@ -268,6 +291,7 @@ final class LiveTileIconTests: XCTestCase {
     /// A misspelt or too-new symbol draws nothing and raises no error, so check each one exists.
     func testEveryIconExistsOnTheOldestSupportedSystem() {
         var state = LiveTileState.placeholder
+        state.beeped = true
         var names = ["clock", "bell.fill", "waveform", "clock.badge.exclamationmark"]
         for phase in [LiveTileState.Phase.listening, .linkLost, .stopped, .receiverQuiet, .ended] {
             state.phase = phase
@@ -286,6 +310,7 @@ final class LiveTileIconTests: XCTestCase {
     func testEachActionHasItsOwnIcon() {
         var state = LiveTileState.placeholder
         state.phase = .signal
+        state.beeped = true
         let icons = [LiveTileState.Tone.weak, .silent, .chime, .strong].map { tone -> String in
             state.tone = tone
             return state.actionSymbol
@@ -314,15 +339,15 @@ final class LiveTilePolicyTests: XCTestCase {
         var p = LiveTilePolicy()
         p.didSend(state(), now: 100)
         XCTAssertFalse(p.shouldSend(state(), now: 101))
-        XCTAssertFalse(p.shouldSend(state(), now: 119))
-        XCTAssertTrue(p.shouldSend(state(), now: 120), "moves the stale date on")
+        XCTAssertFalse(p.shouldSend(state(), now: 159))
+        XCTAssertTrue(p.shouldSend(state(), now: 160), "moves the stale date on")
     }
 
-    func testOrdinaryChangesWaitThreeSeconds() {
+    func testOrdinaryChangesWaitFifteenSeconds() {
         var p = LiveTilePolicy()
         p.didSend(state(db: 30), now: 100)
-        XCTAssertFalse(p.shouldSend(state(db: 31), now: 102.9))
-        XCTAssertTrue(p.shouldSend(state(db: 31), now: 103))
+        XCTAssertFalse(p.shouldSend(state(db: 31), now: 114.9))
+        XCTAssertTrue(p.shouldSend(state(db: 31), now: 115))
     }
 
     func testAnotherChannelIsAnOrdinaryChange() {
@@ -331,14 +356,26 @@ final class LiveTilePolicyTests: XCTestCase {
         var other = state()
         other.channel = 60
         XCTAssertFalse(p.shouldSend(other, now: 101), "no beep came with it, so it can wait")
-        XCTAssertTrue(p.shouldSend(other, now: 103))
+        XCTAssertTrue(p.shouldSend(other, now: 115))
     }
 
-    func testTheServerCanChangeTheSpacing() {
+    func testTheServerCanOnlyMakeTheSpacingLonger() {
         var p = LiveTilePolicy()
-        p.minInterval = 2
+        p.minInterval = 3
+        XCTAssertEqual(p.minInterval, 15, "3 s used up what iOS allows in half an hour")
+        p.minInterval = 30
         p.didSend(state(db: 30), now: 100)
-        XCTAssertTrue(p.shouldSend(state(db: 31), now: 102))
+        XCTAssertFalse(p.shouldSend(state(db: 31), now: 115))
+        XCTAssertTrue(p.shouldSend(state(db: 31), now: 130))
+    }
+
+    func testSignalOrNoSignalWaitsButAProblemAndItsEndDoNot() {
+        XCTAssertFalse(LiveTilePolicy.isUrgent(state(.listening), state(.signal, tone: .weak)))
+        XCTAssertFalse(LiveTilePolicy.isUrgent(state(.signal), state(.listening)))
+        XCTAssertTrue(LiveTilePolicy.isUrgent(state(.signal), state(.stopped)))
+        XCTAssertTrue(LiveTilePolicy.isUrgent(state(.linkLost), state(.stopped)))
+        XCTAssertTrue(LiveTilePolicy.isUrgent(state(.linkLost), state(.listening)))
+        XCTAssertFalse(LiveTilePolicy.isUrgent(state(alertAt: 1_800_000_000), state()), "the last beep's line running out")
     }
 
     func testANewSightingGoesAtOnceButItsExpiryWaits() {
@@ -366,6 +403,45 @@ final class LiveTilePolicyTests: XCTestCase {
     func testTheTileSaysNotUpdatingBeforeItCouldMislead() {
         XCTAssertGreaterThan(LiveTilePolicy.staleAfter, LiveTilePolicy.keepAlive * 2,
                              "two missed keep-alives before the tile calls itself stale")
-        XCTAssertLessThanOrEqual(LiveTilePolicy.staleAfter, 60)
+        XCTAssertLessThanOrEqual(LiveTilePolicy.staleAfter, 150)
+    }
+}
+
+/// The same cases as MetersTest.kt and test_display_browser.py.
+final class HoldBeepTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func row(_ ch: Int, _ db: Double?, age: Double = 1) -> MeterRow {
+        MeterRow(ch: ch, freqMHz: 384, strength: db, age: age, hits60: 3, approxTime: false)
+    }
+
+    private func beep(_ ch: Int = 183, _ db: Double = 55, secondsAgo: Double = 4, sound: SoundKind? = .urgent) -> AlertRecord {
+        AlertRecord(id: "a", at: now.addingTimeInterval(-secondsAgo), channel: ch, strength: db, age: 0.5, sound: sound, reason: "")
+    }
+
+    func testTheBeepsReadingStaysWhenAWeakerBurstFollows() {
+        let rows = Meters.holdBeep([row(60, 48), row(183, 14.8)], beep(), now: now)
+        XCTAssertEqual(rows.map(\.ch), [183, 60], "first, also before a channel that is louder now")
+        XCTAssertEqual(rows[0].strength, 55)
+        XCTAssertEqual(rows[0].age, 4.5, "the age of the burst that beeped, not of the weak one")
+        XCTAssertTrue(rows[0].held)
+        XCTAssertFalse(rows[1].held)
+    }
+
+    func testALouderBurstReplacesItAtOnce() {
+        let rows = Meters.holdBeep([row(183, 58, age: 0)], beep(), now: now)
+        XCTAssertEqual(rows[0].strength, 58)
+        XCTAssertFalse(rows[0].held)
+    }
+
+    func testItEndsAfterTenSecondsAndOnlyASoundHolds() {
+        let rows = [row(60, 48), row(183, 14.8)]
+        XCTAssertEqual(Meters.holdBeep(rows, beep(secondsAgo: 9.9), now: now)[0].ch, 183)
+        XCTAssertEqual(Meters.holdBeep(rows, beep(secondsAgo: 10), now: now), rows)
+        XCTAssertEqual(Meters.holdBeep(rows, beep(secondsAgo: -5), now: now), rows, "the phone's clock was set back")
+        XCTAssertEqual(Meters.holdBeep(rows, beep(sound: nil), now: now), rows, "a silent match")
+        XCTAssertEqual(Meters.holdBeep(rows, beep(sound: .call), now: now), rows)
+        XCTAssertEqual(Meters.holdBeep(rows, beep(99), now: now), rows, "a channel no longer in the car's data")
+        XCTAssertEqual(Meters.holdBeep(rows, nil, now: now), rows)
     }
 }

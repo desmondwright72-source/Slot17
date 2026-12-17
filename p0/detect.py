@@ -97,7 +97,8 @@ SPUR_BLACKLIST_HZ = [384_000_000.0]
 # vehicle. stress_test.py part F shows the occupied-bandwidth and periodicity
 # gates reject the real spur on their own at +55 dB with the blacklist disabled
 # entirely, so this guard is belt-and-braces, not the load-bearing defence. 6 kHz
-# still covers the line eight times over while leaving 159/160 usable.
+# still covers the line eight times over while leaving 159/160 in the search;
+# channelize.quiet_line (1.10.0) takes the line itself out of them.
 SPUR_GUARD_HZ = 6_000.0
 
 # --- Strength class, range and activity: the telemetry -------- #
@@ -253,6 +254,19 @@ def find_runs(mask):
     return starts, stops
 
 
+# Mobile networks (4G) near the receiver show up as blocks about 180 to 360 kHz wide that hop through the band. A
+# candidate made only of such blocks is looked at after the others.
+BLOCK_REACH = 6             # channels looked at on each side
+BLOCK_ROWS = 8              # of those 12, this many over their threshold at the same moment
+
+
+def in_blocks(over, row, starts, stops):
+    """True when every one of this channel's bursts sits in a block of neighbouring channels."""
+    lo, hi = max(0, row - BLOCK_REACH), min(over.shape[0], row + BLOCK_REACH + 1)
+    need = BLOCK_ROWS * (hi - lo - 1) / (2 * BLOCK_REACH)
+    return all(float(np.median(over[lo:hi, a:b].sum(axis=0))) - 1 >= need for a, b in zip(starts, stops))
+
+
 def periodicity_score(start_times):
     """How well a channel's burst starts fit the half-slot grid (SLOT_GRID_S).
 
@@ -301,8 +315,76 @@ def call_run(intervals):
     return best
 
 
+def _describe(ch, row, floor, over, first, last, occ_hz, downlink_channels, periodic):
+    """One candidate as a dict; `first` and `last` are its bursts' columns."""
+    score, period, source, hist_n, hist_span = periodic
+    f_hz = float(ch.channel_hz[row])
+    t0, durs = first * ch.frame_s, (last - first) * ch.frame_s
+    seg = ch.power[row]
+    snr_db = float(10 * np.log10(np.max(seg) / max(floor[row], 1e-30)))
+    tetra_ch = int(ch.tetra_ch[row])
+    paired = (downlink_channels is not None
+              and tetra_ch in set(downlink_channels))
+
+    n_bursts = len(t0)
+    med_burst_ms = float(np.median(durs) * 1e3)
+    level, prox_label = proximity(snr_db)
+    rng, rng_lo, rng_hi = approx_range_m(snr_db)
+    act, act_ratio = activity_class(n_bursts, ch.duration_s)
+    band, lh = band_label(f_hz)
+
+    return {
+        "tetra_channel": tetra_ch,
+        "frequency_hz": f_hz,            # true RF, exactly on the raster
+        # Where that carrier sits on THIS receiver's uncorrected axis. Anything
+        # mixing against the raw IQ (the examine confirmation stage) must tune
+        # here, not to frequency_hz. See earlier testing.
+        "tuning_hz": f_hz + getattr(ch, "cal_offset_hz", lambda _f: 0.0)(f_hz),
+        "band": band,
+        "band_lh": lh,
+        # Channels 0-2 and 196-199 sit in the outermost 75 kHz of the 5 MHz kept from 6 MSPS and
+        # were not examined before 1.2.6; a strong signal just outside the band could fold onto
+        # them, so their matches say so and can be counted apart.
+        "band_edge": bool(tetra_ch < channelize.EDGE_LOW or tetra_ch > channelize.EDGE_HIGH),
+        # An aircraft's channel (1.8.0): a radio in the air, not a vehicle on the road.
+        "air_channel": bool(air_channel(f_hz)),
+        "bursts": n_bursts,
+        "median_burst_ms": med_burst_ms,
+        "burst_intervals_s": [[float(a), float(a + length)] for a, length in zip(t0, durs)],
+        # Each burst's own peak: the strongest is examined first, so the level shown is the strongest one's.
+        "burst_peaks_db": [round(float(10 * np.log10(seg[a:b].max() / max(floor[row], 1e-30))), 1)
+                           for a, b in zip(first, last)],
+        "in_wide_blocks": in_blocks(over, row, first, last),
+        "first_s": float(t0[0]),
+        "last_s": float(t0[-1]),
+        "peak_snr_db": snr_db,
+        "occupied_bw_khz": (round(occ_hz / 1e3, 1)
+                            if occ_hz is not None else None),
+        "periodicity": round(score, 3),
+        "periodicity_source": source,       # "window" or "history" (sparse)
+        "history_bursts": hist_n,           # bursts seen on this channel
+        "history_span_s": hist_span,        # over this much time
+        "measured_period_ms": round(period * 1e3, 2) if period else None,
+        "downlink_paired": bool(paired),
+        "downlink_pairing_basis": "static channel inventory; no simultaneous downlink measurement",
+        # telemetry -----------------------------------------
+        "proximity": level,                 # green / yellow / red
+        "proximity_label": prox_label,      # weak / moderate / strong
+        "approx_range_m": round(rng) if rangemodel.CALIBRATED else None,
+        "range_span_m": [round(rng_lo), round(rng_hi)] if rangemodel.CALIBRATED else None,
+        "model_scenario_m": [round(rng_lo), round(rng), round(rng_hi)],
+        # "low" until a calibration drive is done; the dominant unknown is
+        # the transmitter's power setting, not our measurement.
+        "range_confidence": "calibrated" if rangemodel.CALIBRATED else "unavailable",
+        "range_basis": "uncalibrated scenario; transmitter power and propagation unknown",
+        "activity": act,                    # active call/data vs intermittent
+        "activity_ratio": act_ratio,
+        "confidence": "energy_candidate_only",
+    }
+
+
 def detect(ch, threshold_db=DEFAULT_THRESHOLD_DB, downlink_channels=None,
-           require_periodic=True, history=None, t_abs_s=0.0, own=None):
+           require_periodic=True, history=None, t_abs_s=0.0, own=None, propose=False):
     """Run the detection chain over a channelised capture. Returns a list of hits.
 
     `history` (a BurstHistory) and `t_abs_s` (this window's absolute start time,
@@ -315,6 +397,8 @@ def detect(ch, threshold_db=DEFAULT_THRESHOLD_DB, downlink_channels=None,
     `own` = (from_s, to_s): only bursts that START in this part of the window count. Overlapping
     windows use it so that each burst belongs to exactly one window, always with the whole burst
     inside it (watch.py, WINDOW_OVERLAP_S). None keeps every burst, as before.
+
+    `propose` adds up to PROPOSE burst-long stretches that the threshold alone missed, marked `proposed`.
     """
     # Degenerate input (empty or shorter than one FFT frame) yields no frames to
     # test - the correct answer is "nothing detected", not an exception. watch.py
@@ -323,6 +407,7 @@ def detect(ch, threshold_db=DEFAULT_THRESHOLD_DB, downlink_channels=None,
         return []
     floor = ch.noise_floor()
     thr = floor * 10 ** (threshold_db / 10.0)
+    over = ch.power > thr[:, None]
     hits = []
     # Burst times per channel, so broadband impulses can be spotted afterwards:
     # a real radio uses ONE channel, an ignition spike lights up dozens at the
@@ -376,64 +461,19 @@ def detect(ch, threshold_db=DEFAULT_THRESHOLD_DB, downlink_channels=None,
                 and occ_hz < MIN_OCCUPANCY_HZ):
             continue
 
-        seg = ch.power[row]
-        snr_db = float(10 * np.log10(np.max(seg) / max(floor[row], 1e-30)))
-        tetra_ch = int(ch.tetra_ch[row])
-        paired = (downlink_channels is not None
-                  and tetra_ch in set(downlink_channels))
-
-        n_bursts = int(keep.sum())
-        med_burst_ms = float(np.median(durs) * 1e3)
-        channel_bursts[tetra_ch] = t0.tolist()
-        level, prox_label = proximity(snr_db)
-        rng, rng_lo, rng_hi = approx_range_m(snr_db)
-        act, act_ratio = activity_class(n_bursts, ch.duration_s)
-        band, lh = band_label(f_hz)
-
-        hits.append({
-            "tetra_channel": tetra_ch,
-            "frequency_hz": f_hz,            # true RF, exactly on the raster
-            # Where that carrier sits on THIS receiver's uncorrected axis. Anything
-            # mixing against the raw IQ (the examine confirmation stage) must tune
-            # here, not to frequency_hz. See earlier testing.
-            "tuning_hz": f_hz + getattr(ch, "cal_offset_hz", lambda _f: 0.0)(f_hz),
-            "band": band,
-            "band_lh": lh,
-            # Channels 0-2 and 196-199 sit in the outermost 75 kHz of the 5 MHz kept from 6 MSPS and
-            # were not examined before 1.2.6; a strong signal just outside the band could fold onto
-            # them, so their matches say so and can be counted apart.
-            "band_edge": bool(tetra_ch < channelize.EDGE_LOW or tetra_ch > channelize.EDGE_HIGH),
-            # An aircraft's channel (1.8.0): a radio in the air, not a vehicle on the road.
-            "air_channel": bool(air_channel(f_hz)),
-            "bursts": n_bursts,
-            "median_burst_ms": med_burst_ms,
-            "burst_intervals_s": [[float(a), float(a + length)] for a, length in zip(t0, durs)],
-            "first_s": float(t0[0]),
-            "last_s": float(t0[-1]),
-            "peak_snr_db": snr_db,
-            "occupied_bw_khz": (round(occ_hz / 1e3, 1)
-                                if occ_hz is not None else None),
-            "periodicity": round(score, 3),
-            "periodicity_source": source,       # "window" or "history" (sparse)
-            "history_bursts": hist_n,           # bursts seen on this channel
-            "history_span_s": hist_span,        # over this much time
-            "measured_period_ms": round(period * 1e3, 2) if period else None,
-            "downlink_paired": bool(paired),
-            "downlink_pairing_basis": "static channel inventory; no simultaneous downlink measurement",
-            # telemetry -----------------------------------------
-            "proximity": level,                 # green / yellow / red
-            "proximity_label": prox_label,      # weak / moderate / strong
-            "approx_range_m": round(rng) if rangemodel.CALIBRATED else None,
-            "range_span_m": [round(rng_lo), round(rng_hi)] if rangemodel.CALIBRATED else None,
-            "model_scenario_m": [round(rng_lo), round(rng), round(rng_hi)],
-            # "low" until a calibration drive is done; the dominant unknown is
-            # the transmitter's power setting, not our measurement.
-            "range_confidence": "calibrated" if rangemodel.CALIBRATED else "unavailable",
-            "range_basis": "uncalibrated scenario; transmitter power and propagation unknown",
-            "activity": act,                    # active call/data vs intermittent
-            "activity_ratio": act_ratio,
-            "confidence": "energy_candidate_only",
-        })
+        hits.append(_describe(ch, row, floor, over, starts[keep], stops[keep], occ_hz, downlink_channels,
+                              (score, period, source, hist_n, hist_span)))
+        channel_bursts[hits[-1]["tetra_channel"]] = t0.tolist()
+    if propose:
+        for row, a, b, _ in proposals(ch, own=own):
+            f_hz = float(ch.channel_hz[row])
+            if any(abs(f_hz - s) < SPUR_GUARD_HZ for s in SPUR_BLACKLIST_HZ):
+                continue
+            first, last = int(round(a / ch.frame_s)), int(round(b / ch.frame_s))
+            occ_hz = None if ch.occupancy_hz is None else float(ch.occupancy_hz[row])
+            hits.append(_describe(ch, row, floor, over, np.array([first]), np.array([last]), occ_hz, downlink_channels,
+                                  (0.0, None, "window", None, None)))
+            hits[-1]["proposed"] = True
     # Mark hits that are part of a broadband impulsive event. They are kept in
     # the log (throwing data away hides the interference) but flagged, so
     # watch.py can refuse to spend confirmation budget on them. That budget is
@@ -449,6 +489,52 @@ def detect(ch, threshold_db=DEFAULT_THRESHOLD_DB, downlink_channels=None,
             h["coincident_burst_starts_s"] = sorted(clustered[h["tetra_channel"]])
         h["interference_policy"] = "coincidence is advisory; require physical-layer evidence"
     return sorted(hits, key=lambda h: -h["peak_snr_db"])
+
+
+# A weak or fading burst doesn't stay over the threshold column after column, but its energy over a whole burst's
+# length still stands out. So the power is also averaged over the two lengths a burst can have, and the channels that
+# stand out most, over their own quiet level and over both neighbours, are proposed as well.
+PROPOSE = 4                              # per window
+PROPOSE_S = (0.0058, 0.0129)             # a control burst and a normal burst
+PROPOSE_DB = 3.7                         # over the channel's quiet level
+PROPOSE_SIDE_DB = 2.3                    # over each neighbouring channel at the same moment
+
+
+def proposals(ch, own=None, count=None):
+    """[(row, start_s, stop_s, level_db)] of burst-long stretches, best first, one per channel."""
+    count = PROPOSE if count is None else count
+    p, rows, cols = ch.power, *ch.power.shape
+    if count <= 0 or rows < 12:
+        return []
+    floor = np.maximum(ch.noise_floor(), 1e-30)
+    level = p / floor[:, None]
+    level = level / np.maximum(np.median(level, axis=0), 1.0)[None, :]       # a whole-band moment stands out nowhere
+    total = np.cumsum(np.pad(level, ((0, 0), (1, 0))), axis=1)
+    found = []
+    for length in PROPOSE_S:
+        n = max(2, int(round(length / ch.frame_s)))
+        if cols < n + 2:
+            continue
+        mean = (total[:, n:] - total[:, :-n]) / n                              # [row, start column]
+        # Over the whole window, also where a burst belongs to the next one: cut off there, the search would settle
+        # for half of it. Whose burst it is, is decided from the recognised one (pipeline.owned_match).
+        at = mean.argmax(axis=1)
+        top = mean[np.arange(rows), at]
+        beside = np.ones(rows)
+        beside[1:] = np.maximum(beside[1:], mean[np.arange(rows - 1), at[1:]])
+        beside[:-1] = np.maximum(beside[:-1], mean[np.arange(1, rows), at[:-1]])
+        begins = at * ch.frame_s
+        mine = np.ones(rows, bool) if own is None else (begins > own[0] - length) & (begins < own[1] + length / 2)
+        ok = mine & (top >= 10 ** (PROPOSE_DB / 10)) & (top >= beside * 10 ** (PROPOSE_SIDE_DB / 10))
+        for r in np.flatnonzero(ok):
+            found.append((float(top[r] / beside[r]), int(r), at[r] * ch.frame_s, (at[r] + n) * ch.frame_s,
+                          float(10 * np.log10(level[r, at[r]:at[r] + n].max()))))
+    best, seen = [], set()
+    for _, r, a, b, db in sorted(found, key=lambda f: -f[0]):
+        if r not in seen:
+            seen.add(r)
+            best.append((r, float(a), float(b), db))
+    return best[:count]
 
 
 def load_downlink_channels(path=None):

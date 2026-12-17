@@ -25,8 +25,12 @@ final class ServerClient: NSObject, URLSessionDataDelegate {
     private(set) var link: ServerLink?
     private(set) var streamOpens = 0
     private(set) var openedAt = 0.0
+    /// When the stream last brought a whole message, or was opened.
+    private(set) var streamAliveAt = 0.0
+    /// Streams opened in a row that brought nothing.
+    private(set) var emptyOpens = 0
 
-    private lazy var session: URLSession = {
+    private static func configuration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -35,8 +39,9 @@ final class ServerClient: NSObject, URLSessionDataDelegate {
         config.timeoutIntervalForRequest = 12
         config.timeoutIntervalForResource = 7 * 24 * 3600
         config.waitsForConnectivity = false
-        return URLSession(configuration: config, delegate: self, delegateQueue: .main)
-    }()
+        return config
+    }
+    private lazy var session = URLSession(configuration: Self.configuration(), delegate: self, delegateQueue: .main)
     private var stream: URLSessionDataTask?
     private var parser = SSEParser()
     private let decoder = JSONDecoder()
@@ -63,7 +68,9 @@ final class ServerClient: NSObject, URLSessionDataDelegate {
         guard let request = request("api/stream") else { return }
         parser = SSEParser()
         openedAt = Mono.now()
+        streamAliveAt = openedAt
         streamOpens += 1
+        emptyOpens += 1
         let task = session.dataTask(with: request)
         stream = task
         task.resume()
@@ -87,6 +94,8 @@ final class ServerClient: NSObject, URLSessionDataDelegate {
         guard dataTask === stream else { return }
         for text in parser.feed(data) {
             if let message = try? decoder.decode(ServerMessage.self, from: Data(text.utf8)) {
+                streamAliveAt = Mono.now()
+                emptyOpens = 0
                 onMessage(message)
             }
         }
@@ -100,19 +109,23 @@ final class ServerClient: NSObject, URLSessionDataDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard task === stream else { return }
         stream = nil
-        if let error = error as NSError?, error.code != NSURLErrorCancelled {
-            onStreamEvent("stream ended: \(error.localizedDescription)")
-        }
+        let failure = error as NSError?
+        if failure?.code == NSURLErrorCancelled { return }
+        streamAliveAt = min(streamAliveAt, Mono.now() - LinkTracker.hedgeAfter - 0.01)     // ended: ask around at once
+        if let failure { onStreamEvent("stream ended: \(failure.localizedDescription)") }
     }
 
     // MARK: Requests
 
-    /// A timed request. Its duration bounds the clock offset, so it is measured here.
-    func probe(_ done: @escaping (Result<ServerMessage, Error>, _ begin: Double, _ end: Double) -> Void) {
+    /// A timed request. Its duration bounds the clock offset, so it is measured here. `newConnection` when the
+    /// stream went silent: the session's kept connections went through the same gap in coverage.
+    func probe(newConnection: Bool = false,
+               _ done: @escaping (Result<ServerMessage, Error>, _ begin: Double, _ end: Double) -> Void) {
         guard var request = request("api/state") else { return }
-        request.timeoutInterval = 4
+        request.timeoutInterval = newConnection ? LinkTracker.hedgeTimeout : 4
+        let session = newConnection ? URLSession(configuration: Self.configuration(), delegate: nil, delegateQueue: .main) : self.session
         let begin = Mono.now()
-        session.dataTask(with: request) { [decoder] data, response, error in
+        let task = session.dataTask(with: request) { [decoder] data, response, error in
             let end = Mono.now()
             let result: Result<ServerMessage, Error>
             if let error {
@@ -125,7 +138,9 @@ final class ServerClient: NSObject, URLSessionDataDelegate {
                 result = .failure(HTTPError.noData)
             }
             DispatchQueue.main.async { done(result, begin, end) }
-        }.resume()
+        }
+        task.resume()
+        if newConnection { session.finishTasksAndInvalidate() }
     }
 
     func send(path: String, json: [String: Any], done: @escaping (Result<Data, Error>) -> Void) {

@@ -488,18 +488,25 @@ class AppModel(private val context: Context) {
 
     // Messages
 
-    private fun probe() {
+    private fun probe(hedging: Boolean = false) {
         if (probing || demo || !hasLink) return
         probing = true
         lastProbeAt = mono()
         val generation = linkGeneration
         scope.launch {
-            val p = client.probe()
+            val p = if (hedging) client.probe(LinkTracker.HEDGE_TIMEOUT_S) else client.probe()
             if (generation != linkGeneration) return@launch
             probing = false
             p ?: return@launch
             val m = p.message
             if (m != null) {
+                // The server answers and the stream still says nothing: that connection is stuck, open another.
+                val silent = p.end - client.streamAliveAt
+                if (hedging && !asleep && !tracker.authFailed &&
+                    LinkTracker.mayReopen(silent, p.end - client.openedAt, client.emptyOpens)) {
+                    note("stream silent for %.1f s while the server answers: opened again".format(java.util.Locale.ROOT, silent))
+                    client.openStream()
+                }
                 handleAcceptance(tracker.applyProbe(m, p.begin, p.end), m)
                 refresh()
             } else if (ServerClient.status(p.error) == 401) {
@@ -649,7 +656,11 @@ class AppModel(private val context: Context) {
         }
         val silent = if (tracker.frame != null) now - tracker.rxAt else now - client.openedAt
         if (silent > LinkTracker.REOPEN_AFTER && now - client.openedAt > LinkTracker.REOPEN_AFTER) client.openStream()
-        if (now - lastProbeAt >= LinkTracker.CLOCK_REFRESH) probe()
+        if (tracker.frame?.message?.recent != null && LinkTracker.hedge(now - client.streamAliveAt, now - lastProbeAt)) {
+            probe(hedging = true)
+        } else if (now - lastProbeAt >= LinkTracker.CLOCK_REFRESH) {
+            probe()
+        }
     }
 
     /** While the key is refused, ask again in case it starts working, without any stream. */
@@ -869,6 +880,8 @@ class AppModel(private val context: Context) {
                     frequent = it.activity == "active" && age < 15, rising = (it.rising ?: false) && age < 20, call = it.call ?: false)
             })
         }
+        rows = Meters.holdBeep(rows, alerts.firstOrNull { it.sound == SoundKind.URGENT || it.sound == SoundKind.CHIME },
+            System.currentTimeMillis())
         moreChannels = max(0, rows.size - 3)
         extraMeters = rows.drop(3).take(6)
         meters = rows.take(3)
@@ -1027,11 +1040,12 @@ class AppModel(private val context: Context) {
 
     // Sightings
 
-    fun mark(label: Sighting.Label, text: String = "", secondsAgo: Double = 0.0, recording: Boolean = false) {
+    /** False when it is the same tap again, counted once. */
+    fun mark(label: Sighting.Label, text: String = "", secondsAgo: Double = 0.0, recording: Boolean = false): Boolean {
         val seenAt = System.currentTimeMillis() - (secondsAgo * 1000).toLong()
         if (!recording && Sighting.isRepeat(label, seenAt, sightings)) {
             note("sighting: ${label.wire} again within ${Sighting.REPEAT_WINDOW_S.toInt()} s, counted once")
-            return
+            return false
         }
         val s = Sighting(Sighting.newId(), label, text, seenAt, Sighting.Phase.SENDING, "", recording,
             if (settings.recordLocation && secondsAgo < 30) location.place else null)
@@ -1041,6 +1055,7 @@ class AppModel(private val context: Context) {
         note("sighting: ${label.wire}${if (recording) " (recording request)" else ""}${s.place?.let { " at " + it.noteText } ?: ""}")
         send(s)
         refresh()
+        return true
     }
 
     /** A spoken reply in Android Auto: "police", "nothing"... The reply's own words are not logged. */
@@ -1055,7 +1070,7 @@ class AppModel(private val context: Context) {
 
     /** A notice, widget or tile button: a normal sighting plus a short sound, because the driver is not looking. */
     fun markFromWidget(label: Sighting.Label, tappedAtMs: Long) {
-        mark(label, "widget", max(0.0, (System.currentTimeMillis() - tappedAtMs) / 1000.0))
+        if (!mark(label, "widget", max(0.0, (System.currentTimeMillis() - tappedAtMs) / 1000.0))) return
         audio.play(SoundKind.MARKED)?.let { note("sound for the widget mark not played: $it") }
         if (listening && !asleep) updateNotice(mono())
     }

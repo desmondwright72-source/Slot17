@@ -108,6 +108,59 @@ final class LinkTrackerTests: XCTestCase {
         XCTAssertEqual(t.elapsed(f, 11.2) - first, 1.0, accuracy: 0.01)
     }
 
+    /// One slow request used to make everything look seconds older, for the next 10 s.
+    func testASlowTimingSampleDoesNotReplaceABetterOne() {
+        let t = LinkTracker()
+        t.applyProbe(message(seq: 1, mono: 1000, serverAge: 0), begin: 10, end: 10.1)
+        // 10 s later; this request needed 3 s to get there.
+        t.applyProbe(message(seq: 2, mono: 1013, serverAge: 0), begin: 20, end: 23.1)
+        XCTAssertLessThan(t.elapsed(t.frame!, 23.1), 0.3)
+        XCTAssertEqual(t.clock?.at, 23.1, "it still counts as a fresh sample")
+        // A quicker one tightens the bound.
+        t.applyProbe(message(seq: 3, mono: 1023.02, serverAge: 0), begin: 33, end: 33.05)
+        XCTAssertEqual(t.clock?.upper ?? 0, 990.02, accuracy: 0.001)
+    }
+
+    func testABoundOverruledByANewSampleIsDropped() {
+        let t = LinkTracker()
+        t.applyProbe(message(seq: 1, mono: 1000), begin: 10, end: 10.1)
+        // The phone's clock stood still for 60 s: the old bound would make old data look new.
+        t.applyProbe(message(seq: 2, mono: 1070), begin: 20, end: 20.1)
+        XCTAssertEqual(t.clock?.upper ?? 0, 1050, accuracy: 0.001)
+    }
+
+    func testASilentStreamIsAskedAround() {
+        XCTAssertFalse(LinkTracker.hedge(silent: 2.2, sinceProbe: 5), "the server sends every 2 s")
+        XCTAssertTrue(LinkTracker.hedge(silent: 2.6, sinceProbe: 5))
+        XCTAssertFalse(LinkTracker.hedge(silent: 8, sinceProbe: 1), "one at a time")
+    }
+
+    func testStreamsThatBringNothingAreOpenedLessAndLess() {
+        func may(_ silent: Double, _ open: Double, _ empty: Int) -> Bool {
+            LinkTracker.mayReopen(silent: silent, sinceOpen: open, emptyOpens: empty)
+        }
+        XCTAssertFalse(may(2.0, 60, 0))
+        XCTAssertTrue(may(2.6, 60, 0), "it worked until now")
+        XCTAssertTrue(may(2.6, 2.6, 1))
+        XCTAssertFalse(may(4, 4, 2))
+        XCTAssertTrue(may(5.1, 5.1, 2))
+        XCTAssertFalse(may(19, 19, 9))
+        XCTAssertTrue(may(20.1, 20.1, 9))
+    }
+
+    /// A gap longer than the clock sample lasts: what the stream then brings first waits for a new sample.
+    func testMatchesWaitForANewSampleAfterALongGap() {
+        let t = LinkTracker()
+        t.applyProbe(message(seq: 1, mono: 1000), begin: 10, end: 10.1)
+        XCTAssertFalse(t.mayHoldMatches(11), "timed")
+        XCTAssertEqual(t.accept(message(seq: 2, mono: 1040), now: 50), .fresh)
+        XCTAssertFalse(t.live(50))
+        XCTAssertTrue(t.mayHoldMatches(50))
+        t.applyProbe(message(seq: 2, mono: 1040.1), begin: 50.05, end: 50.15)
+        XCTAssertTrue(t.live(50.2))
+        XCTAssertFalse(t.mayHoldMatches(57), "nothing received for too long")
+    }
+
     func testATimingSampleExpires() {
         let t = LinkTracker()
         t.applyProbe(message(seq: 1, mono: 1000), begin: 10, end: 10.1)
