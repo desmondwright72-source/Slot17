@@ -434,7 +434,6 @@ def detect(ch, threshold_db=DEFAULT_THRESHOLD_DB, downlink_channels=None,
         if not keep.any():
             continue
         t0 = starts[keep] * ch.frame_s
-        durs = dur[keep]
 
         score, period = periodicity_score(t0)
         source, hist_n, hist_span = "window", None, None
