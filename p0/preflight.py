@@ -69,6 +69,9 @@ REALTIME_TESTS = (
     "test_rtl_split.WholeDetector.test_bursts_on_both_sticks_are_recognised_without_a_join",
     "test_rtl_split.WholeDetector.test_a_raspberry_pi_5_still_joins",
     "test_rtlsdr.BiasT.test_watch_passes_the_setting_on",
+    # 1.11.0: support packages' redaction against the clock (0.02 and 0.09 s on the development PC; limits 0.5 and 2 s)
+    "test_support.SupportTests.test_a_long_line_is_quick_and_redacted_as_before",
+    "test_support.SupportTests.test_a_journal_is_redacted_line_by_line_and_a_value_on_the_next_line_still_goes",
 )
 
 
