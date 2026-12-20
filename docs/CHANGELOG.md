@@ -2,6 +2,162 @@
 
 What changed, why, and what was tried and left out. Newest first. Figures come from our own car, receiver and drives; yours will differ.
 
+## 1.11.0: radios switched on and not talking, one by one; the closest radio keeps its place (20 December 2026)
+
+Why: a radio switched on but not in use is often the first sign of TETRA nearby, and 1.10.x showed it badly. Read
+back on the 19 December drive (3.6 hours, 1,156 pulses) through 1.10.3's publisher, 480 pulses changed nothing on any
+screen: the bar of a channel with a match in the last minute kept the match, and a standby bar took a new pulse only
+when it was 3 dB louder or 10 s newer. Measured on 119 raw recordings of our drives and on the phone logs of 18 and 19 December.
+
+- **An idle radio is followed.** Pulses on one channel that come back on the 4.08 s rhythm (288 slots, 2.5 ms either
+  way) are one radio (`p0/standby.py`): how many on a channel, since when, and whether they are getting louder (6 dB
+  over 30 s, at least three pulses), never "closer". A radio counts once its rhythm has come back; a pulse that never
+  repeats (480 of 1,156 on 19 December, 41 %) is shown but not counted as one more radio.
+- **A known radio's next pulse is looked for at its moment** (`pulse.follow`): a 9 dB look in a 5 ms slice instead of
+  the whole window's 15 dB search. On the 119 recordings with a second pulse put 4.08 s after one of 8 dB, it is found
+  98 % of the time at 0 dB, 87 % at -2 dB and 66 % at -4 dB, where a pulse on its own is found 0.3 % of the time at
+  0 dB and never below. On the recordings as they are, 27 pulses are found by following; with the rhythm shifted by
+  whole slots, the control, 1 in 10 runs. It adds 0.04 ms to the median window on a PC (3.2 ms at the 99th
+  percentile).
+- **The publisher shows every pulse.** A channel counts as in use for 15 s after its last match (was 60 s); after that
+  its idle radios take the bar. A standby bar takes every pulse, holding the loudest of the last 10 s, and a pulse
+  sends the screens an update at once. On 19 December 829 of 1,156 pulses change a row (1.10.3: 676) and 524 reach
+  the top bar (422). Rows carry `standby`, `radios`, `trend`, `since_s`, `pulses_60s` and `pulse_age_s`; the server
+  passes them on, and Bluetooth's compact channel row says standby in bit 8 (the apps take the rest from the whole
+  state by channel).
+- **Standby looks like standby everywhere.** Violet bars and a STANDBY badge with the number of radios, how long and
+  "rising", in both apps, on the web page, the cockpit, the car screen, the iPhone Live Activity, CarPlay and the
+  Dynamic Island, and in Android's ongoing notification ("L184 · standby · 24.2 dB rising", "2 radios · for 3 min").
+  A standby radio is never STRONG and never the bell.
+- **A sound for standby radios, off unless chosen** (apps and web page): **New radio** ticks softly when a channel's
+  idle radios first show, when more show or when they get louder; **Every pulse** on each new pulse. Replayed on the
+  drives of 18 and 19 December (3.9 hours), New radio ticks 41 times an hour and Every pulse 224. The tick is a 60 ms
+  sine at 880 Hz, under half the chime's level; it never ducks music, never counts as a match and follows the mute
+  and sound switches. A new pulse is one whose
+  age falls by a second to 2 s or less: with up to 1 s of mobile delay that gave 1,474 ticks for 1,470 pulses in a
+  simulation, where any 0.3 s step gave 1,812.
+- **The Live Activity and CarPlay show a new channel at once.** A channel not on the tile for a minute, and the step
+  from listening to a signal, go out straight away; other changes wait 20 s (was 15) and go only when they read
+  differently: another channel, tone or field, 3 dB or more, or a burst 15 s newer. Replayed on 19 December: 200
+  updates an hour against 201, and a new top channel at once instead of after 2.8 s (median; 10.8 s at the 90th
+  percentile). iOS slows a tile after about 240 updates a drive.
+- **The closest radio keeps its place.** A strong burst's own copies across the band made the broadband-moment test
+  flag it: 39 % of matches of 50 dB and more were. A burst 10 dB over everything else in its moment is taken out of
+  it (`detect.release_dominant`); its copies stay flagged. The search sorts the bursts once: 2.3 ms with 200 flagged
+  candidates, where comparing all pairs took 336 ms; identical results on 1,000 random windows.
+- **A long drive's support package is made many times faster.** It took an hour and more on a Pi. The secret pattern
+  tries a match at every character; it now runs only on lines with a word it needs (and the lines a value may follow
+  on), with the same result as before on 120,000 random texts. On a PC: 0.6 ms for an event line of 29 KB instead of
+  7.2, and 0.6 s for a 35 MB journal with one secret instead of 83 s.
+
+Left out: a weaker search that links low candidates to recognised ones (+128 of 720 in injections, 5 more real events,
+6.6 ms more per window); an "Unconfirmed" layer for energy alone; and a "persistent" label for a long train.
+
+Versions: iPhone app 1.11.0, Android app 1.13.0.
+
+## 1.10.3: no pulse lost between two windows, none while the frequency settles (20 December 2026)
+
+Why: 1.10.2 read back on 130 raw recordings of our drives (118 different ones), in the detector's own windows, with
+synthetic pulses swept across its edges.
+
+- **A pulse starting 250.6 to 251.4 ms into a window was lost by both windows.** A window owns what starts in its first
+  0.25 s from 1.5 ms on (`watch.py`), but the search can't see a pulse whose middle lies in a window's first 2.9 ms,
+  and the window before stopped at 251.5 ms: one pulse in 250, every time (1.10.1 lost 250.2 to 251.6 ms). A pulse now
+  belongs to a window by its middle as the check measures it, and the line lies 4 ms further on, where both windows
+  see it whole (`pulse.OWN_LATER_S`). Swept across two lines in 0.1 ms steps: 1 position of 222 still falls between
+  (the two windows measure the middle 0.08 ms apart), against 26 for 1.10.1. On the 32 recordings of 1.10.2's study
+  282 pulses instead of 276: six radios of one site that pulsed together right at a line.
+- **The tone is looked for where the session's leftover offset puts it.** 1.10.2 always looked in the bin -2,250 Hz
+  falls in. Before a receiver has learned its frequency (an Airspy's own 4 ppm is 1.5 kHz) the tone sits a third of the
+  way into the next bin: of 40 pulses of 5 dB, 7 were found, now 38; at 3 kHz none, now 38; a 40 dB pulse read 38.2 and
+  32.0 dB, now 41.2 at every offset (`tone_candidates(residual_hz=)`, `bin_share`). With no offset nothing changes.
+- **Two pulses on one channel in one window are two events.** Both had the ID "window-p<channel>"; the ID now ends
+  with the pulse's time in tenths of a millisecond.
+- **A busy window can't hold the search up.** It looks at the 48 strongest lone tones at most, and at none when the
+  window's time is already over: on a grid made to have 3,963 candidates, 68 ms became 10, and 61 ms after the
+  deadline became 0. Matches keep their priority as before.
+- **The narrow look runs only on the grid it was measured on** (eight fine bins, columns of about 0.64 ms); any other
+  keeps the 15 dB look, where 1.10.2 failed with an error on four bins. A window of zeros has no division by zero.
+
+Measured: on the 98 recordings of 17 December, 563 pulses (1.10.2: 559); the mirror tone, which no radio sends, the
+same 3 as 1.10.2, all under 7 dB. Unchanged: sounds, matches, and levels with no offset.
+
+Still open: the rule against the receiver's own copies looks at levels only, not at where a copy can fall. Two unrelated
+pulses of 41 dB at one moment hide a 10 dB pulse anywhere, and in 118 recordings it cost one real pulse (28.5 dB beside
+a 53.5 dB one; that channel pulsed again 4.08 s later). Without it the mirror tone passes 15 times on the 32.
+
+## 1.10.2: idle radios' pulses found nearly three times as often (20 December 2026)
+
+Why: another detector's light showed a radio that Slot17's bars did not. Read back on 32 raw recordings of our own
+drives (19, 15 and 12 December 2026, 184 s), two faults in the search for the pulse of a radio that is switched on but
+not talking (1.10.0) let most of those pulses go, and neither was a question of sensitivity of the receiver.
+
+- **A pulse had to stand 15 dB over the noise of a whole channel before anything looked at it.** All of a pulse's
+  power sits in about 500 Hz, a fiftieth of the 25 kHz that a channel's power adds up. The channel filter already
+  computed its 25 kHz in eight bins of 3,125 Hz and threw them away once added; the first look is now the one bin that
+  holds the tone (`Channelised.fine_bin`, `pulse.tone_candidates`), and the check looks through pieces of 2 ms, 500 Hz
+  wide (`pulse.look`). On the channel scale a pulse is now found nearly always from 5 dB, about four times in ten at
+  3 dB (synthetic pulses in noise), and near that edge its level reads 2 to 3 dB high. Levels stay on that scale, so
+  they compare with a match's: on the 147 pulses both rules found, 0.0 dB apart in the middle (-0.5 to +3.1 dB).
+- **Several radios pulsing at one moment were all turned away.** A guard against interference refused a pulse when more
+  than two channels elsewhere were within 12 dB of it. For a pulse of 20 dB that is 8 dB, which the ordinary activity
+  of other channels reaches on four or five of 200 at a time in our recordings (white noise alone does not), and the
+  radios of one site pulse at the same instant. With that guard taken out, the old rule found 62 pulses in ten of the
+  recordings instead of 33, and all 18 between 15 and 20 dB had been lost to it; with it repaired as shipped, 53 and 14
+  of the 18. Another channel now counts only when it is itself as strong as a pulse has to be.
+- **The receiver's own copies of a very strong pulse are refused.** A pulse of 55 to 59 dB comes with clean 2 ms tones
+  on other channels at that very moment, evenly spaced (73 channels apart on 15 December) with evenly stepping tones:
+  all 30 such tones of 35 dB or more at another frequency in 26 recordings of 17 December were of this kind. A
+  candidate weaker than the strongest channel at its moment, and under 3 A - 130 or 2 A + B - 113 dB (A and B the two
+  strongest), is taken for one. The figures are this receiver's, and the rule looks at levels only (see 1.10.3).
+
+Measured on the 32 recordings: 276 pulses, against 103 for 1.10.1 and 150 for its rule with the guard repaired; in the
+20 of them from 19 December the Pi had shown 66 live and the new rule finds 213. These are pulses found, not radios.
+Control: the same rule asked for the mirror tone (2,250 Hz above the centre), which no radio sends, found nothing in
+these 184 s on 178 channels, and 3 in 494 s of 86 other recordings, all under 7 dB: about 20 an hour across the band,
+under 1 % of what it finds. Pulses come back on their channel 4.08 s later, as an idle radio's do: 34 of the 107 that
+could, against 0 of 428 at 3.70, 4.40 and 2.04 s. The strong tones at other frequencies that the analysis of
+17 December took for other makes of radio are the receiver's copies above.
+
+Unchanged: a pulse is a bar without a sound; nothing about matches, sounds or the frequency correction changes. The pulse
+search looks at the window's time before each candidate (`until`). Receivers whose grid has no fine bins (the Raspberry Pi 4's
+unjoined RTL-SDR pair, the slow mode) keep the 15 dB look, with the guard repaired. About 4 ms a window on the
+development PC.
+
+## 1.10.1: no more silence every five minutes, a quick start after a drive that learned (20 December 2026)
+
+Why: the first long drive on 1.10.0 (19 December 2026, 2 h 26 min, 3,130 matches) was read back from the Pi's and the
+phone's own records. Four faults came out of it; none is in the detection itself.
+
+- **Nothing was sent for about 10 s every five minutes.** The publisher made the app's list of drives inside a push,
+  and that list read every session folder whole: 9.5 s on our Pi with 78 sessions on its disk, twice measured. For
+  that long nothing went out, by the server or over Bluetooth. On the drive the late matches arrived together every
+  301 s (20:21:21, 20:26:20, 20:31:16, 20:36:18, 20:41:15 UTC), and all five matches that reached the phone more than
+  10 s old, too old to sound, were among them. The list is now made on its own thread (`Publisher._refresh_drives`),
+  and a folder that hasn't changed since it was counted isn't read again (`support.recordings`). The fault dates from
+  1.5.0 and grew with the number of drives kept; a card with few drives hardly showed it.
+- **The start after a drive that learned took 2 min 40 s.** The detector saves what it learned about the receiver's
+  frequency in `p0/calibration.learned.local.json`. The start check took any changed file in `p0/` for changed
+  software and ran all 482 tests before the receiver opened: 156.7, 157.3 and 161.1 s on 15, 16 and 20 December, against
+  0.7 s for the six starts in between. Files named `*.local.json` are this computer's own measurements and no longer
+  count (`preflight.fingerprint`). No test reads them, and their content is checked at every start as before.
+- **A pulse with a flat top was reported twice.** 33 of the 1,185 pulses of the drive, each time in one window with one
+  length: every highest column of a pulse led to it. One stretch is now one pulse (`pulse.candidates`); two radios in
+  neighbouring time slots stay two.
+- **The drive report called sightings silent that it could not see.** Both apps keep their newest 1,000 matches. The
+  report of the drive's second half listed nine sightings of 19:59 to 20:20 UTC with "0 sounds, 0 matches", while
+  the Pi had recognised bursts of 51 and 58 dB beside two of them: the phone had dropped that half hour. An upload
+  with 1,000 matches now says from when it counts, and a sighting before that reads "no data"
+  (`display/drive_report.py`).
+
+Looked at and left as it is: whether there are more sounds than before, and whether the learned frequency plays a part.
+On the same drive the app's rule plays 93 sounds; without what 1.10.0 added it plays 64. Of the 29 more, 22 are the
+call tone, which plays for the first time since 1.10.0, 4 come from the extra looks at weak and cut bursts and 3 from
+showing the strongest burst instead of the first. 29 of the 93 are on the aircraft channels (L190 to L199), which the
+app's switch "Sound for aircraft" silences. The learned frequency is not part of it: it was 3.90 to 4.09 ppm on every
+drive since 6 December against 4.09 from the calibration file on the 5th, and 99.5 to 100 % of the matches of each of eleven drives
+since 24 November sit within 300 Hz of their channel. The levels stay as they are.
+
 ## 1.10.0, iPhone app 1.10.5, Android app 1.12.5: radios that are switched on but silent, and more of the bursts (17 December 2026)
 
 Why: the detector only looked for bursts with a training word, of at least 4 ms. A TETRA radio that is switched on but

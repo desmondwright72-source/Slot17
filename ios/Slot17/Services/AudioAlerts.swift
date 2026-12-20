@@ -32,7 +32,7 @@ final class AudioAlerts {
     private var player = AVAudioPlayerNode()
     private lazy var quietLoop = Self.makeQuietLoop(format)
     private lazy var sounds: [SoundKind: AVAudioPCMBuffer] = Dictionary(uniqueKeysWithValues:
-        [SoundKind.urgent, .chime, .call, .warning, .linkLost, .marked].map { ($0, Self.buffer(SoundSynth.render($0.builtIn), format)) })
+        [SoundKind.urgent, .chime, .call, .warning, .linkLost, .marked, .standby].map { ($0, Self.buffer(SoundSynth.render($0.builtIn), format)) })
     private var watchdog: DispatchSourceTimer?
     private var switching = false
     private var retry: DispatchWorkItem?
@@ -179,7 +179,8 @@ final class AudioAlerts {
         }
         // The answer to a tap takes the voice-prompt route too when that is chosen: over the music it came 1.5 s after
         // the tap on CarPlay (15 December 2026), against about 0.2 s for the beeps.
-        if style == .mix || kind == .linkLost || (kind == .marked && style != .prompt) {
+        // A standby pip never lowers the music: it may come every 4 seconds.
+        if style == .mix || kind == .linkLost || kind == .standby || (kind == .marked && style != .prompt) {
             return start(kind, then: nil)
         }
         // Ducking begins when a session activates and must last only seconds (Apple), so the

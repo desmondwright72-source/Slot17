@@ -47,8 +47,40 @@ SERVICES = ("tetra-detector.service", "tetra-display-publisher.service", "slot17
 CODE_TEXT = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){5}-[0-9A-HJKMNP-TV-Z]{3}\b")      # a Bluetooth pairing code (1.8.0)
 
 
+# SECRET_TEXT can only match where one of these is (case folded). It tries a match at every character, 27 ms for one
+# 40 KB line of a drive's events on a PC, so a long drive took an hour and more on a Pi and seemed never to finish (a
+# user's package, 20 December 2026). Lines without any of these words are left as the pattern would leave them.
+SECRET_WORDS = ("token", "passw", "secret", "key", "authoriz", "cookie", "pushover", "code", "user", "psk")
+
+
+# A line of nothing but what may stand between a secret's name and its value.
+BETWEEN = re.compile(r"""[\s:="']*(?:bearer)?[\s:="']*""", re.IGNORECASE)
+
+
+def _has_word(line):
+    folded = line.casefold()
+    return any(word in folded for word in SECRET_WORDS)
+
+
 def redact(text: str) -> str:
-    return CODE_TEXT.sub("[removed]", SECRET_TEXT.sub(lambda m: m.group(1) + m.group(2) + "[removed]", text))
+    """Secrets and pairing codes replaced by [removed]. The pattern runs only on runs of lines with one of
+    SECRET_WORDS, each with the lines after it up to the first with other text: a value may follow its name after
+    line breaks, a ":" or "=", or a "Bearer". Gives what the pattern gives on the whole text, where a journal of a
+    whole drive with one "user" in it took 83 s for 35 MB on a PC, and 0.6 s this way."""
+    lines = text.splitlines(True)
+    out, i, n = [], 0, len(lines)
+    while i < n:
+        if not _has_word(lines[i]):
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i + 1
+        while j < n and (BETWEEN.fullmatch(lines[j]) or _has_word(lines[j])):
+            j += 1
+        j = min(n, j + 1)                    # the line a value may start on
+        out.append(SECRET_TEXT.sub(lambda m: m.group(1) + m.group(2) + "[removed]", "".join(lines[i:j])))
+        i = j
+    return CODE_TEXT.sub("[removed]", "".join(out))
 
 
 def _json(path):
@@ -69,6 +101,31 @@ def _run(cmd, timeout=20):
 
 
 # --- the drives -------------------------------------------------------------------------------------------
+
+_RECORDINGS = {}        # folder -> (the folder's own change time, its number of whole-band recordings)
+
+
+def recordings(folder):
+    """How many whole-band recordings (w*.iq) a session folder holds.
+
+    A long drive's folder has several hundred thousand files, and until 1.10.1 every one became a Python object
+    for each of the app's lists of drives: 9.5 s for 78 sessions on our Pi (20 December 2026), every five minutes.
+    A folder that hasn't changed since it was counted isn't read again, and the names are read without more.
+    A count is kept only for a folder that was last written to a while ago: file times are coarse (4 ms on a Pi),
+    so a recording added in the same moment as the count would otherwise never be seen."""
+    try:
+        stamp = os.stat(folder).st_mtime_ns
+        seen = _RECORDINGS.get(str(folder))
+        if seen is not None and seen[0] == stamp:
+            return seen[1]
+        with os.scandir(folder) as names:
+            count = sum(1 for entry in names if entry.name.startswith("w") and entry.name.endswith(".iq"))
+    except OSError:
+        return 0
+    if time.time_ns() - stamp > 2_000_000_000:
+        _RECORDINGS[str(folder)] = (stamp, count)
+    return count
+
 
 def drives(captures=None):
     """Every session folder, newest first, with its corrected start (never the folder name, which can be wrong)."""
@@ -91,7 +148,7 @@ def drives(captures=None):
             "failure": s.get("failure_reason"), "dropped_after_start": _after_start(s),
             "whole_band_windows": s.get("whole_band_windows"),
             "events_mb": round(events.stat().st_size / 1e6, 1) if events.exists() else 0.0,
-            "recordings": len(list(d.glob("w*.iq"))),
+            "recordings": recordings(d),
         })
     return sorted(out, key=lambda r: r["start_utc"] or 0, reverse=True)
 

@@ -82,16 +82,24 @@ struct SegmentMeter: View {
         guard let row else { return "No channel" }
         var parts = ["Channel L\(row.ch)"]
         if row.air && !grey { parts.append(Aircraft.spoken) }
+        if row.standby && !grey { parts.append("standby: a radio switched on, not talking") }
         if strong { parts.append(style.strongBadge) }
         parts.append(row.strength.map { String(format: "%.0f decibels above the noise", $0) } ?? "strength not available")
         parts.append((row.approxTime ? "about " : "") + Format.ago(row.age).replacingOccurrences(of: " s ago", with: " seconds ago"))
-        parts.append("\(row.hits60) a minute")
+        if row.standby {
+            if row.radios > 1 { parts.append("\(row.radios) radios") }
+            if let since = row.since { parts.append("for " + Format.duration(since)) }
+        } else {
+            parts.append("\(row.hits60) a minute")
+            if row.radios > 0 && !grey { parts.append("\(row.radios) more on standby") }
+        }
         if row.call && !grey {
             parts.append("in a call")
         } else if row.frequent && !grey {
             parts.append(style.frequentText)
         }
-        if row.rising && !grey { parts.append("rising") }
+        if (row.rising || row.trend == "rising") && !grey { parts.append("rising") }
+        if row.standby && row.trend == "falling" && !grey { parts.append("fading") }
         return parts.joined(separator: ", ")
     }
 
@@ -100,8 +108,10 @@ struct SegmentMeter: View {
         let style = model.style
         let lit = Meters.level(row?.strength, urgent: settings.urgentLevel)
         let kind = Meters.colour(row?.strength, settings)
-        let colour = grey ? Theme.grey : Theme.colour(kind, style)
-        let strong = !grey && Meters.isStrong(row?.strength, settings)
+        let standby = !grey && row?.standby == true
+        let colour = grey ? Theme.grey : standby ? Theme.standby : Theme.colour(kind, style)
+        // An idle radio makes no sound, so it never gets the urgent outline: its own badge says what it is.
+        let strong = !grey && !standby && Meters.isStrong(row?.strength, settings)
         let airTile = !grey && row?.air == true
         // Dimmer at night: the screen's own brightness is the best sign of a dark car.
         let night = UIScreen.main.brightness < 0.3
@@ -116,6 +126,8 @@ struct SegmentMeter: View {
                         .lineLimit(1).minimumScaleFactor(0.6)
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(outline).clipShape(Capsule())
+                } else if standby {
+                    StandbyBadge()
                 }
             }
             .frame(height: 18)
@@ -148,8 +160,14 @@ struct SegmentMeter: View {
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: row.strength)
                 Text(String(format: "%.4f MHz", row.freqMHz)).font(.caption2.monospacedDigit()).foregroundColor(Theme.dim)
                     .lineLimit(1).minimumScaleFactor(0.7)
-                Text("\(row.approxTime ? "≈ " : "")\(Format.ago(row.age)) · \(row.hits60)×/min")
+                Text(Self.when(row))
                     .font(.caption2.monospacedDigit()).foregroundColor(Theme.dim).lineLimit(1).minimumScaleFactor(0.7)
+                if row.radios > 0 && !grey {
+                    // Each idle radio keeps its own 4-second rhythm, so radios on one channel can be counted.
+                    Label(Self.radiosText(row), systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.caption2.weight(.semibold)).foregroundColor(Theme.standby)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                }
                 if row.air && !grey {
                     Text(Aircraft.word.uppercased())
                         .font(.caption2.weight(.heavy)).tracking(0.6).foregroundColor(Aircraft.colour)
@@ -165,9 +183,13 @@ struct SegmentMeter: View {
                         .font(.caption2.weight(.semibold)).foregroundColor(Theme.text)
                         .lineLimit(1).minimumScaleFactor(0.6)
                 }
-                if row.rising && !grey {
+                if (row.rising || (row.standby && row.trend == "rising")) && !grey {
                     Label("Rising", systemImage: "arrow.up.right")
                         .font(.caption2.weight(.semibold)).foregroundColor(Theme.text)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                } else if row.standby && row.trend == "falling" && !grey {
+                    Label("Fading", systemImage: "arrow.down.right")
+                        .font(.caption2.weight(.semibold)).foregroundColor(Theme.dim)
                         .lineLimit(1).minimumScaleFactor(0.6)
                 }
             } else {
@@ -178,14 +200,15 @@ struct SegmentMeter: View {
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.panel)
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(strong ? outline : (airTile ? Aircraft.colour.opacity(0.85) : Theme.line),
-                                                           lineWidth: strong ? 3 : (airTile ? 2 : 1)))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(strong ? outline : (airTile ? Aircraft.colour.opacity(0.85)
+                                                                               : standby ? Theme.standby.opacity(0.6) : Theme.line),
+                                                           lineWidth: strong ? 3 : (airTile || standby ? 2 : 1)))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(outline.opacity(Double(pulse)), lineWidth: 3 + 6 * pulse))
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .opacity(row.map { Meters.opacity($0.age) } ?? 0.45)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spoken(strong: strong, style: style))
-        .accessibilityIdentifier(strong ? "meter-strong" : "meter")
+        .accessibilityIdentifier(strong ? "meter-strong" : standby ? "meter-standby" : "meter")
         .onChange(of: freshStrongKey(strong)) { key in
             guard let key, style.pulseOnNewStrong, !reduceMotion else { return }
             let now = Date()
@@ -196,10 +219,39 @@ struct SegmentMeter: View {
         }
     }
 
+    /// "4 s ago · 14×/min", or for idle radios "4 s ago · for 2 min".
+    static func when(_ row: MeterRow) -> String {
+        let ago = (row.approxTime ? "≈ " : "") + Format.ago(row.age)
+        guard row.standby else { return ago + " · \(row.hits60)×/min" }
+        guard let since = row.since else { return ago }
+        return ago + " · for " + Format.duration(since)
+    }
+
+    /// "2 radios" on a standby channel; "+2 standby" beside a radio in use.
+    static func radiosText(_ row: MeterRow) -> String {
+        if !row.standby { return "+\(row.radios) standby" }
+        return row.radios == 1 ? "1 radio" : "\(row.radios) radios"
+    }
+
     /// The channel, while a strong burst on it is fresh; nil otherwise. A change to non-nil starts one pulse.
     private func freshStrongKey(_ strong: Bool) -> Int? {
         guard strong, let row, row.age < Meters.pulseFreshAge else { return nil }
         return row.ch
+    }
+}
+
+/// "STANDBY" in violet: the channel has only an idle radio's pulses, no match (1.11.0).
+struct StandbyBadge: View {
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 9, weight: .bold))
+            Text("STANDBY").font(.caption2.weight(.heavy)).tracking(0.5)
+        }
+        .foregroundColor(.black)
+        .lineLimit(1).minimumScaleFactor(0.6)
+        .padding(.horizontal, 7).padding(.vertical, 2)
+        .background(Theme.standby).clipShape(Capsule())
+        .accessibilityHidden(true)
     }
 }
 
@@ -502,10 +554,14 @@ struct MoreChannels: View {
     }
 
     private func chip(_ row: MeterRow) -> some View {
-        let colour = Theme.colour(Meters.colour(row.strength, model.settings), model.style)
+        let colour = row.standby ? Theme.standby : Theme.colour(Meters.colour(row.strength, model.settings), model.style)
         return HStack(spacing: 4) {
             Circle().fill(colour).frame(width: 7, height: 7)
             if row.air { HelicopterGlyph().fill(Aircraft.colour).frame(width: 13, height: 13) }
+            if row.standby {
+                Image(systemName: "antenna.radiowaves.left.and.right").font(.caption2).foregroundColor(Theme.standby)
+                    .accessibilityLabel("standby")
+            }
             Text("L\(row.ch)").font(.caption.weight(.bold).monospacedDigit()).foregroundColor(Theme.text)
             if let db = row.strength {
                 Text(String(format: "%.0f dB", db)).font(.caption.monospacedDigit()).foregroundColor(Theme.text)

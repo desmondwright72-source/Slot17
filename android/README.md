@@ -53,4 +53,6 @@ channel and status frames on top of the 2-second car state instead of holding me
 older snapshot. 1.12.3: after a beep its
 channel and strength stay first for 10 s, and a repeated tap in the notice is answered once. 1.12.4: after a gap in coverage it
 asks the server over a new connection after 2.5 s, and a slow request no longer makes ages too high. 1.12.5: the tone for a
-signal in a call also plays over Bluetooth.
+signal in a call also plays over Bluetooth. 1.13.0: radios switched on but not talking in violet with a STANDBY badge,
+their number, how long and "rising", also in the notification; an optional soft tick for them (Settings, Sound for
+radios on standby), off unless chosen.

@@ -203,7 +203,8 @@ CUBs, and 0 of 376 control snippets were ever accepted.
 **Corrected on 17 December 2026: it is true, and this section used to say it wasn't.** What comes
 every 4 seconds is not a message but the transmitter being kept in tune. A mast sets aside moments
 in which radios may linearise their amplifier (the common linearisation channel, EN 300 392-2
-§9.5.1 and §23.4.5), and an idle radio uses one every 4.08 s (72 frames of 56.67 ms). On our recordings:
+§9.5.1 and §23.4.5), at a given time slot every 4.08 s (72 frames of 56.67 ms), and idle radios use
+them: the standard offers these moments and doesn't oblige a radio to take each one. On our recordings:
 
 - one unmodulated tone, 2,250 Hz below the channel's centre (the phase step of -π/4 per symbol),
   about 1.9 ms long at half amplitude, on one channel;
@@ -213,9 +214,33 @@ in which radios may linearise their amplifier (the common linearisation channel,
   switched on and within reach.
 
 We missed it because our search started at 4 ms and asked for a training word. Since 1.10.0 it is
-shown as a bar without a sound. It gets no sound because it would mostly add noise: with a
+shown as a bar without a sound.
+
+**Since 1.10.2 it is looked for where it is (20 December 2026).** A pulse's power sits in about 500 Hz, and
+1.10.0 asked it to stand 15 dB over the noise of a whole 25 kHz channel, then refused it when more than two
+other channels were within 12 dB, a level the ordinary activity of other channels often reaches. Now the first
+look is the channel filter's own 3,125 Hz bin that holds the tone, and the check looks through 2 ms pieces,
+500 Hz wide. On 32 raw recordings (184 s) that finds 276 pulses where 1.10.1 found 103 (150 with its guard
+repaired), nearly always from 5 dB on the channel scale and about four times in ten at 3 dB; the mirror tone,
+which no radio sends, gives none there and 3 under 7 dB in 494 s of other recordings (about 20 an hour across
+the band). The pulses repeat after 4.08 s (34 of the 107 that could) and never at the control spacings (0 of
+428). The strong clean 2 ms tones at other frequencies are the receiver's own: each came at the very moment of a
+pulse of 55 to 59 dB elsewhere, evenly spaced in channel and tone (all 30 of 35 dB or more on 17 December). A
+rule refuses a weak tone at the moment of a far stronger one; it looks at levels only, and in 118 recordings it
+hid one real pulse. Since 1.10.3 no pulse is lost at the line between two windows, and the tone is looked for
+where the session's leftover frequency offset puts it. It gets no sound because it would mostly add noise: with a
 beep for pulses from 55 dB, the share of 15-second moments that beep would go from 33 to 61 % around a
 sighting, but from 3 to 31 % and from 4 to 21 % in two sorts of moments without one.
+
+**Since 1.11.0 each idle radio is followed (20 December 2026).** Pulses on one channel that come back on the
+4.08 s rhythm (288 slots, 2.5 ms either way, up to three missed) are one radio, and the next pulse of a radio
+already heard is looked for at its moment only: a 9 dB look in a 5 ms slice instead of the window's 15 dB search
+of the whole band. With a second pulse put 4.08 s after one of 8 dB on 119 recordings, following finds it 98 % of
+the time at 0 dB, 87 % at -2 dB and 66 % at -4 dB, where a pulse on its own is found 0.3 % of the time at 0 dB and
+never below; with the rhythm shifted by whole slots, the control, it took 1 pulse in 10 runs. A radio counts once
+its rhythm has come back (480 of the 1,156 pulses of 19 December, 41 %, never repeated), and a channel shows its idle radios
+15 s after its last match instead of 60. "Rising" means 6 dB more over 30 s, at least three pulses: louder, which
+is not closer (§4). The sound for standby radios is off unless chosen.
 
 What this section said about bursts with a training word still holds:
 

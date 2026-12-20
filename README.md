@@ -494,7 +494,7 @@ Each detector run gets a folder in `~/Slot17/captures/`. **The folder name uses 
 | `false` | It wasn't found in the parts tested; see `confirmation_coverage` |
 | `null` | Not checked, or an error |
 
-Since 1.10.0 there are also `pulse` events: the 2-millisecond pulse that a radio sends every 4 seconds while it's switched on but not talking. It has no training pattern, so it's never `confirmed`; your phone shows it as a bar, without a sound.
+Since 1.10.0 there are also `pulse` events: the 2-millisecond pulse that a radio sends every 4 seconds while it's switched on but not talking. It has no training pattern, so it's never `confirmed`. Since 1.11.0 a pulse event also says which radio it belongs to (`train`, `train_pulses`, `train_s`), how many such radios are on its channel (`radios`) and whether they are getting louder (`trend`), and `followed` when it was found by looking where that radio's next pulse was due. The apps and the web page show such a channel in violet as **standby**, without a sound unless you choose one under **Sound for radios on standby**.
 
 A match also says which rule made it, in `matched_burst.rule`: `standard`, or `weak` for a burst too noisy for the standard modulation limit whose training pattern still fits (a stricter fit is asked of the noisiest ones), or since 1.2.7 `coherent` for a burst whose training pattern fits the word's own symbols though the step-by-step test refused it. Every inspected burst also records its `coherent_correlation`. How false matches are prevented and tested is in [FALSE-MATCHES.md](docs/design/FALSE-MATCHES.md). Weak matches are usually far below any beep level; they show on the meter and in the records.
 

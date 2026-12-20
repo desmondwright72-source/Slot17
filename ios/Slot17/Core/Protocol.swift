@@ -100,6 +100,19 @@ struct ChannelRow: Decodable, Identifiable {
     var rising: Bool? = nil
     /// A call pattern on the channel in the last 10 s: normal bursts on every frame. Traffic, not identity.
     var call: Bool? = nil
+    /// From car computer 1.11.0: no match on the channel in the last minute, only the 4-second pulses of a radio
+    /// that is switched on and not talking.
+    var standby: Bool? = nil
+    /// Idle radios on the channel now, each told apart by its own 4.08 s rhythm; 0 when none pulsed lately.
+    var radios: Int? = nil
+    /// Their level over half a minute: "rising", "steady" or "falling". Louder is not nearer.
+    var trend: String? = nil
+    /// How long the channel has been in the list, in seconds.
+    var sinceS: Double? = nil
+    /// Pulses heard on the channel in the last minute.
+    var pulses60: Int? = nil
+    /// The newest pulse's age, in seconds.
+    var pulseAge: Double? = nil
     var id: Int { ch }
 
     enum CodingKeys: String, CodingKey {
@@ -110,7 +123,10 @@ struct ChannelRow: Decodable, Identifiable {
         case age = "age_s"
         case hits60 = "hits_60s"
         case approxTime = "approx_time"
-        case activity, rising, call
+        case activity, rising, call, standby, radios, trend
+        case sinceS = "since_s"
+        case pulses60 = "pulses_60s"
+        case pulseAge = "pulse_age_s"
     }
 }
 

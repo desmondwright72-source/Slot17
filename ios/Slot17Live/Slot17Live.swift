@@ -37,6 +37,7 @@ struct Slot17LiveActivity: Widget {
                             Text(context.state.phaseTitle).font(.headline)
                                 .contentTransition(.numericText())
                             if context.state.tone == .strong, !context.isStale { LiveTileBadge(state: context.state, small: true) }
+                            if context.state.standby == true, !context.isStale { LiveTileStandbyBadge(small: true) }
                         }
                         if let strength = context.state.strength, context.state.phase == .signal {
                             Text("\(strength) dB").font(.subheadline.weight(.semibold))

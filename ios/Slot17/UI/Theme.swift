@@ -12,6 +12,8 @@ enum Theme {
     static let red = Color(red: 1.0, green: 0.302, blue: 0.31)
     static let grey = Color(red: 0.227, green: 0.267, blue: 0.322)
     static let blue = Color(red: 0.306, green: 0.639, blue: 1.0)
+    /// Idle radios: switched on, not talking (1.11.0). Violet, as on the web page; never a colour of the sounds.
+    static let standby = Color(red: 0.714, green: 0.576, blue: 1.0)
     static let segmentOff = Color(red: 0.106, green: 0.133, blue: 0.176)
 
     static func colour(_ level: Level) -> Color {

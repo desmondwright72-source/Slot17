@@ -280,3 +280,75 @@ final class AlertEngineTests: XCTestCase {
         XCTAssertLessThan(SoundKind.call.builtIn.peak, SoundKind.chime.builtIn.peak, "softer than the chime")
     }
 }
+
+/// The standby pip (1.11.0): Off never sounds; Every pulse once per pulse; New radio only for what is new.
+final class StandbyTickerTests: XCTestCase {
+    private func row(_ ch: Int = 184, age: Double, radios: Int = 1, trend: String? = "steady", standby: Bool = true) -> MeterRow {
+        MeterRow(ch: ch, freqMHz: 384.6125, strength: 20, age: age, hits60: 1, approxTime: false,
+                 standby: standby, radios: radios, trend: trend)
+    }
+
+    func testOffNeverSounds() {
+        var t = StandbyTicker()
+        for step in 0..<168 {
+            let now = Double(step) * 0.25
+            XCTAssertFalse(t.step([row(age: now.truncatingRemainder(dividingBy: 4.08))], mode: .off, now: now))
+        }
+    }
+
+    func testEveryPulseSoundsOncePerPulse() {
+        var t = StandbyTicker()
+        var pips = 0
+        for step in 0..<168 {   // 42 s at 4 steps a second; pulses every 4.08 s from 0 to 40.8 s
+            let now = Double(step) * 0.25
+            if t.step([row(age: now.truncatingRemainder(dividingBy: 4.08))], mode: .everyPulse, now: now) { pips += 1 }
+        }
+        XCTAssertEqual(pips, 11)
+    }
+
+    func testNewRadioSoundsOnlyForWhatIsNew() {
+        var t = StandbyTicker()
+        XCTAssertTrue(t.step([row(age: 0.5)], mode: .newRadio, now: 0), "a new channel")
+        XCTAssertFalse(t.step([row(age: 1)], mode: .newRadio, now: 1))
+        XCTAssertFalse(t.step([row(age: 0.2)], mode: .newRadio, now: 5), "its next pulse")
+        XCTAssertTrue(t.step([row(age: 0.2, radios: 2)], mode: .newRadio, now: 9), "a second radio")
+        XCTAssertFalse(t.step([row(age: 0.2, radios: 2)], mode: .newRadio, now: 13))
+        XCTAssertTrue(t.step([row(age: 0.2, radios: 2, trend: "rising")], mode: .newRadio, now: 17), "getting louder")
+        XCTAssertFalse(t.step([row(age: 0.2, radios: 2, trend: "rising")], mode: .newRadio, now: 21), "still getting louder")
+        XCTAssertFalse(t.step([row(age: 0.2, radios: 1)], mode: .newRadio, now: 25), "one fewer")
+        XCTAssertTrue(t.step([row(age: 0.5)], mode: .newRadio, now: 200), "back after a quiet spell")
+    }
+
+    func testSwitchingTheSoundOnNeverPipsForRadiosAlreadyShown() {
+        var t = StandbyTicker()
+        XCTAssertFalse(t.step([row(age: 0.5)], mode: .off, now: 0))
+        XCTAssertFalse(t.step([row(age: 1.5)], mode: .newRadio, now: 1))
+    }
+
+    func testAChannelInUseAndPulsesTogetherGiveNoExtraPips() {
+        var t = StandbyTicker()
+        XCTAssertFalse(t.step([row(age: 0.5, standby: false)], mode: .everyPulse, now: 0), "a radio in use has its own sounds")
+        XCTAssertTrue(t.step([row(60, age: 0.2)], mode: .everyPulse, now: 1))
+        XCTAssertFalse(t.step([row(60, age: 0.45), row(61, age: 0.1)], mode: .everyPulse, now: 1.25), "one pip for both")
+    }
+
+    func testAPulseOnAChannelInUseCountsToo() {
+        var t = StandbyTicker()
+        var inUse = row(age: 20, standby: false)
+        inUse.pulseAge = 0.5
+        XCTAssertTrue(t.step([inUse], mode: .everyPulse, now: 0))
+        inUse.pulseAge = 3.5
+        XCTAssertFalse(t.step([inUse], mode: .everyPulse, now: 3))
+        inUse.pulseAge = 0
+        XCTAssertTrue(t.step([inUse], mode: .everyPulse, now: 4.08))
+        inUse.pulseAge = 14
+        XCTAssertFalse(t.step([inUse], mode: .newRadio, now: 18), "no pulse for 14 s: its radios are gone")
+    }
+
+    func testSettingsSavedBeforeItHaveNoStandbySound() throws {
+        let saved = try JSONDecoder().decode(AlertSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(saved.standbySound, .off)
+        XCTAssertNil(SoundKind.standby.builtIn.problem)
+        XCTAssertLessThan(SoundKind.standby.builtIn.peak, SoundKind.call.builtIn.peak, "softer than every alert")
+    }
+}

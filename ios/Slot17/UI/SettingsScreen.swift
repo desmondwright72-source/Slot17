@@ -62,6 +62,19 @@ struct SettingsView: View {
                 Text("Police and ambulance helicopters in the air use their own channels, L190 to L199, and show with this mark. Off: they still show, without a sound. A helicopter low over the road uses the normal channels.")
                     .font(.caption2).foregroundColor(Theme.dim)
             }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "antenna.radiowaves.left.and.right").foregroundColor(Theme.standby)
+                    Text("Sound for radios on standby").foregroundColor(Theme.text)
+                }
+                Picker("Sound for radios on standby", selection: $model.settings.standbySound) {
+                    ForEach(StandbySound.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("setting-standby-sound")
+                Text("A radio that is switched on but not talking sends a short pulse every 4 seconds; it shows in violet. New radio: a soft pip when one appears, when there are more on a channel, or when they get louder. Every pulse: a pip with each pulse. Off: they only show.")
+                    .font(.caption2).foregroundColor(Theme.dim)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Volume").foregroundColor(Theme.text)

@@ -61,6 +61,7 @@ import nl.slot17.core.BluetoothWords
 import nl.slot17.core.Fmt
 import nl.slot17.core.MeterColour
 import nl.slot17.core.SoundKind
+import nl.slot17.core.StandbySound
 
 const val GITHUB = "https://github.com/efeorman/Slot17"
 const val DISCORD = "https://discord.gg/rSFPWSWNfh"
@@ -99,6 +100,9 @@ fun SettingsScreen(model: AppModel, editLink: () -> Unit) {
                 Icon(AircraftIcon, null, tint = C.blue, modifier = Modifier.padding(end = 6.dp).size(15.dp))
                 Hint("Police and ambulance helicopters in the air use their own channels, L190 to L199, and show with this mark. Off: they still show, without a sound. A helicopter low over the road uses the normal channels.")
             }
+            Text("Sound for radios on standby", color = C.text, fontSize = 16.sp)
+            Segmented(StandbySound.entries.map { it to it.title }, s.standbySound) { v -> model.updateSettings { it.copy(standbySound = v) } }
+            Hint("A radio that is switched on but not talking sends a short pulse every 4 seconds; it shows in violet. New radio: a soft pip when one appears, when there are more on a channel, or when they get louder. Every pulse: a pip with each pulse. Off: they only show.")
             Column {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Volume", color = C.text, fontSize = 16.sp)

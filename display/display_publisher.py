@@ -198,8 +198,13 @@ class Tail:
 RISE_DB = 6.0
 RISE_MIN_MATCHES = 3
 MATCH_RULES = ("standard", "weak", "coherent")   # p0/phy.py's recognition rules
-PULSE_EVERY_S = 10.0    # an idle radio's pulses change its channel's row at most this often...
-PULSE_LOUDER_DB = 3.0   # ...unless one is this much louder
+PULSE_EVERY_S = 10.0    # a row with matches takes an idle radio's pulse at most this often, unless one is louder;
+PULSE_LOUDER_DB = 3.0   # a standby row holds its loudest pulse of the last PULSE_EVERY_S
+IN_USE_S = 15.0         # a channel counts as in use this long after its last match; after that its idle radios' pulses
+                        # take the row, as on a channel without matches (under the minute-long rule 436 of the 1,156
+                        # pulses of 19 December left their channel's row as it was; 327 do now)
+STANDBY_S = 13.0        # a standby radio counts as there this long after its last pulse (p0/standby.py's FORGET_S)
+TRENDS = ("rising", "steady", "falling")
 CALL_HOLD_S = 10.0     # a channel shows "in a call" this long after its last call-pattern match
 
 
@@ -234,7 +239,9 @@ class Channels:
                  "rule": rule if rule in MATCH_RULES else None}
         row = self.state.get(ch)
         if event.get("event_type") == "pulse":
-            self._pulse(row, match)
+            radios = event.get("radios")
+            self._pulse(row, match, {"radios": radios if isinstance(radios, int) and radios >= 0 else 1,
+                                     "trend": event.get("trend") if event.get("trend") in TRENDS else None})
             return None
         history = row["strengths"] if row else deque()
         while history and seen - history[0][0] > HOLD_S:
@@ -247,27 +254,48 @@ class Channels:
             last_call = seen
         if row is None or row.get("pulse") or seen >= row["seen"]:
             hits = row["hits"] if row else deque()
-            row = dict(match, hits=hits)
+            keep = {k: row[k] for k in ("first", "pulses", "pulse_seen", "radios", "trend") if k in row} if row else {}
+            row = dict(match, hits=hits, **keep)
+            row.setdefault("first", seen)
             self.state[ch] = row
         row["hits"].append(seen)
         row["strengths"], row["last_call"] = history, last_call
         return match
 
-    def _pulse(self, row, pulse):
-        """An idle radio's pulse (p0/pulse.py) moves the channel's bar and nothing else: it is never a match, so no
-        phone sounds for it, and it doesn't count as one of the minute's. A radio repeats it every 4 seconds; only a
-        clearly louder one, or the first after PULSE_EVERY_S, changes the row, so the bar holds its peak and the
-        iPhone's Live Activity isn't spent on it."""
+    def _pulse(self, row, pulse, radio):
+        """An idle radio's pulse (p0/pulse.py) is never a match: no phone chimes for it, and it doesn't count as
+        one of the minute's. It keeps the channel's standby radios up to date (how many, getting louder or not,
+        since when), and on a channel without a match in the last IN_USE_S it moves the bar: every pulse, holding
+        the loudest pulse of the last PULSE_EVERY_S so the bar doesn't jump with each one. On a channel in use only a
+        clearly louder one, or the first after PULSE_EVERY_S, takes the row. Every pulse nudges the screens."""
         if pulse["strength_db"] is None:
             return
+        self.nudged = True
+        seen = pulse["seen"]
         if row is None:
-            self.state[pulse["ch"]] = dict(pulse, hits=deque(), strengths=deque(), last_call=None, pulse=True,
-                                           rising=False)
+            row = self.state[pulse["ch"]] = dict(pulse, hits=deque(), strengths=deque(), last_call=None, pulse=True,
+                                                 rising=False, first=seen, pulses=deque())
+        pulses = row.setdefault("pulses", deque())
+        if seen >= row.get("pulse_seen", -1e30):
+            row.update(pulse_seen=seen, radios=radio["radios"], trend=radio["trend"])
+        pulses.append((seen, pulse["strength_db"]))
+        while pulses and seen - pulses[0][0] > HOLD_S:
+            pulses.popleft()
+        if row["hits"] and seen - row["hits"][-1] <= IN_USE_S:
+            louder = row["strength_db"] is None or pulse["strength_db"] >= row["strength_db"] + PULSE_LOUDER_DB
+            if seen < row["seen"] or not (louder or seen - row["seen"] >= PULSE_EVERY_S):
+                return
+            row.update({k: pulse[k] for k in ("id", "seen", "strength_db", "approx_time")}, pulse=True, rising=False)
             return
-        louder = row["strength_db"] is None or pulse["strength_db"] >= row["strength_db"] + PULSE_LOUDER_DB
-        if pulse["seen"] < row["seen"] or not (louder or pulse["seen"] - row["seen"] >= PULSE_EVERY_S):
+        if seen < row["seen"]:
             return
-        row.update({k: pulse[k] for k in ("id", "seen", "strength_db", "approx_time")}, pulse=True, rising=False)
+        held = max(db for t, db in pulses if seen - t <= PULSE_EVERY_S)
+        row.update({k: pulse[k] for k in ("id", "seen", "approx_time")}, strength_db=held, pulse=True, rising=False)
+
+    def take_nudge(self):
+        """True once after any pulse: the screens should hear of it now, not at the next keepalive."""
+        nudged, self.nudged = getattr(self, "nudged", False), False
+        return nudged
 
     def snapshot(self, now_mono):
         for ch in list(self.state):
@@ -279,12 +307,29 @@ class Channels:
         # Channels with a match in the last minute come before those with only pulses when there are too many.
         rows = sorted(self.state.values(), key=lambda r: (not r["hits"], -r["seen"]))[:MAX_CHANNELS]
         rows.sort(key=lambda r: -r["seen"])
-        return [{"ch": r["ch"], "id": r["id"], "freq_mhz": r["freq_mhz"],
-                 "strength_db": r["strength_db"], "age_s": round(max(0.0, now_mono - r["seen"]), 2),
-                 "hits_60s": max(1, len(r["hits"])), "activity": r["activity"],
-                 "approx_time": r["approx_time"], "rising": bool(r.get("rising")),
-                 "call": r.get("last_call") is not None and now_mono - r["last_call"] <= CALL_HOLD_S}
-                for r in rows]
+        return [self._row(r, now_mono) for r in rows]
+
+    @staticmethod
+    def _row(r, now_mono):
+        """One row as every screen reads it. From 1.11.0 also: `standby` (the newest is an idle radio's pulse, and no
+        match in the last IN_USE_S), `radios` (standby radios on the channel now), `trend` (theirs: rising, steady, falling),
+        `since_s` (how long the channel has been in the list) and `pulse_age_s` (the newest pulse, for a tick)."""
+        pulse_seen = r.get("pulse_seen")
+        present = pulse_seen is not None and now_mono - pulse_seen <= STANDBY_S
+        pulses = [t for t, _ in r.get("pulses") or () if now_mono - t <= HOLD_S]
+        # Standby: the newest thing on the channel is an idle radio's pulse, and no match in the last IN_USE_S.
+        hits = r["hits"]
+        standby = (pulse_seen is not None and pulse_seen >= r["seen"]
+                   and not (hits and now_mono - hits[-1] <= IN_USE_S))
+        return {"ch": r["ch"], "id": r["id"], "freq_mhz": r["freq_mhz"],
+                "strength_db": r["strength_db"], "age_s": round(max(0.0, now_mono - r["seen"]), 2),
+                "hits_60s": max(1, len(r["hits"])), "activity": r["activity"],
+                "approx_time": r["approx_time"], "rising": bool(r.get("rising")),
+                "call": r.get("last_call") is not None and now_mono - r["last_call"] <= CALL_HOLD_S,
+                "standby": standby, "radios": int(r.get("radios") or 0) if present else 0,
+                "trend": r.get("trend") if present else None, "pulses_60s": len(pulses),
+                "since_s": round(max(0.0, now_mono - r.get("first", r["seen"])), 1),
+                "pulse_age_s": round(max(0.0, now_mono - pulse_seen), 2) if pulse_seen is not None else None}
 
 
 def quiet_limit(hb):
@@ -1605,6 +1650,8 @@ class Publisher:
         self.pusher = None            # a Pusher in the running service; None sends in line (--once, tests)
         self.support = SupportJob()   # a support package asked for from the app
         self.drives, self.drives_at = None, -1e9
+        self.drives_busy = False      # the list of drives is being made, on its own thread
+        self.list_drives = drives_state
         self.owed = False             # a push was due while one was in flight
         self.quiet_alarm = False
         self.quiet_alerted_at = None
@@ -1769,19 +1816,21 @@ class Publisher:
         new = [m for m in (self.channels.add(e, self.session, now_mono) for e in self.tail.read()) if m]
         self.pending.extend(new)
         state = self.heartbeat.state(now_mono)["state"]
-        changed = state != self.last_state            # e.g. running -> stale/stopped: say so at once
+        # e.g. running -> stale/stopped: say so at once; and an idle radio's pulse, so its bar moves now (1.11.0)
+        nudged = self.channels.take_nudge()
+        changed = state != self.last_state or nudged
         self.report_marks()                           # answers go out by Bluetooth too, not only with a push
         if self.bluetooth is not None:
-            self._feed_bluetooth(now_mono, new, state)
+            self._feed_bluetooth(now_mono, new, state, nudged)
         if self.screen is not None:
-            self._feed_screen(now_mono, new, state)
+            self._feed_screen(now_mono, new, state, nudged)
         # After a failed push, try again within half a second rather than at the next keepalive.
         wait = RETRY_S if 0 < self.failures <= FAST_RETRIES else KEEPALIVE_S
         if not new and not changed and not self.owed and now_mono - self.last_push < wait:
             return False
         return self.push(now_mono)
 
-    def _feed_bluetooth(self, now_mono, new, state):
+    def _feed_bluetooth(self, now_mono, new, state, nudged=False):
         """New matches to the Bluetooth link at once; the detector and channels at the server's rhythm; and
         from 1.6.0 the whole state every 2 s, while a phone listens.
 
@@ -1797,7 +1846,7 @@ class Publisher:
         changed = state != link.sent_detector
         # Send status and channels before matches so the phone already has the updated channel row
         # (for repeatNeeded, meters, and the Live Activity) the instant the matches frame arrives.
-        if new or changed or now_mono - link.last_feed >= KEEPALIVE_S:
+        if new or changed or nudged or now_mono - link.last_feed >= KEEPALIVE_S:
             link.last_feed, link.sent_detector = now_mono, state
             link.feed({"status": self.detector_state(now_mono), "channels": self.channels.snapshot(now_mono)})
         if new:
@@ -1823,7 +1872,7 @@ class Publisher:
             self.screen_due = True
             self._feed_screen(time.monotonic(), [], self.heartbeat.state(time.monotonic())["state"])
 
-    def _feed_screen(self, now_mono, new, state):
+    def _feed_screen(self, now_mono, new, state, nudged=False):
         """The car computer's own screen (p0/screen.py), while its service runs: the whole state the apps read,
         with the last 20 s of matches, whenever something changes and twice a second. No network in between,
         so a match is on the screen within the publisher's 50 ms loop."""
@@ -1832,7 +1881,7 @@ class Publisher:
             return
         link.remember(new)
         changed = state != link.sent_detector
-        if not (new or changed or self.screen_due or now_mono - link.last >= SCREEN_EVERY_S):
+        if not (new or changed or nudged or self.screen_due or now_mono - link.last >= SCREEN_EVERY_S):
             return
         link.sent_detector, self.screen_due = state, False
         doc = self.bluetooth_state(now_mono)
@@ -1877,6 +1926,26 @@ class Publisher:
                                "age_s": round(max(0.0, time.monotonic() - doctor.result["at"]), 1)}
         return {"v": 1, "state": state, "ops": self._answers(now_mono)}
 
+    def _refresh_drives(self, now_mono):
+        """The app's list of drives, made beside the pushes and never inside one.
+
+        Until 1.10.1 it was made here in line, every five minutes, and it reads every session folder: 9.5 s on our
+        Pi with 78 sessions (20 December 2026). For that long nothing was sent, by the server's route or Bluetooth's,
+        and a match recognised meanwhile reached the phone up to 11.5 s late - past the 10 s after which the apps no
+        longer sound it. On the drive of 19 December the late matches arrived together every 301 s."""
+        if now_mono - self.drives_at < DRIVES_EVERY_S or self.drives_busy:
+            return
+        self.drives_at, self.drives_busy = now_mono, True
+
+        def work():
+            try:
+                self.drives = self.list_drives()
+            except Exception as exc:        # noqa: BLE001 - a detail for the app; the pushes go on
+                print(f"drives: the list could not be made ({type(exc).__name__}); the last one stays", flush=True)
+            finally:
+                self.drives_busy = False
+        threading.Thread(target=work, daemon=True, name="drives").start()
+
     def _details(self, now_mono):
         """The slow parts of a state, read now and then: for the server's pushes and for Bluetooth alike."""
         if now_mono - self.last_health >= PI_HEALTH_EVERY_S:
@@ -1887,8 +1956,7 @@ class Publisher:
                 self.link = read_link(getattr(self, "link_stats", None), synced=getattr(self, "clock_synced", None))
             except Exception:               # noqa: BLE001 - a detail for the app; the push must go
                 self.link = None
-        if now_mono - self.drives_at >= DRIVES_EVERY_S:
-            self.drives_at, self.drives = now_mono, drives_state()
+        self._refresh_drives(now_mono)
         doctor = getattr(self, "doctor", None)
         if doctor is not None and doctor.due(now_mono):
             doctor.start(now_mono)

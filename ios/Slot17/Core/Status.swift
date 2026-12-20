@@ -32,6 +32,16 @@ struct MeterRow: Identifiable, Equatable {
     var call: Bool = false
     /// Shows the burst that beeped, not the channel's newest one (`Meters.holdBeep`).
     var held: Bool = false
+    /// Only an idle radio's pulses on this channel, no match: a radio switched on, not talking (1.11.0).
+    var standby: Bool = false
+    /// Idle radios on the channel now; 0 when none pulsed in the last 13 s.
+    var radios: Int = 0
+    /// Their level over half a minute: "rising", "steady" or "falling"; nil when not known.
+    var trend: String? = nil
+    /// How long the channel has been in the list, in seconds.
+    var since: Double? = nil
+    /// The newest idle-radio pulse on the channel, standby or in use, in seconds; nil when none in the last minute.
+    var pulseAge: Double? = nil
     var id: Int { ch }
     /// An aircraft's channel (1.8.0): a radio in the air, not a vehicle on the road.
     var air: Bool { Aircraft.isAir(ch) }

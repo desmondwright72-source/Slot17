@@ -56,7 +56,7 @@
     },
     {
       "name": "channels",
-      "hex": "010307b0075103000000029a00a1923a00280201000300118a81a209090007053a0000800f00010006e226d52e8d3e66c69e26ae95",
+      "hex": "010307b0075103000000039a00a1923a00280201000300118a81a209090007053a0000800f00010006e226d52eb800edaf3a00d60020000100089b18434defa3939d47dd3cd8",
       "decoded": {
         "kind": "channels",
         "boot": 1359458311,
@@ -71,6 +71,7 @@
             "rising": true,
             "call": false,
             "approx_time": false,
+            "standby": false,
             "activity": "active",
             "burst": "8a81a209"
           },
@@ -83,8 +84,22 @@
             "rising": false,
             "call": true,
             "approx_time": true,
+            "standby": false,
             "activity": null,
             "burst": "e226d52e"
+          },
+          {
+            "ch": 184,
+            "freq_mhz": 384.6125,
+            "strength_db": 21.4,
+            "age_s": 3.2,
+            "hits_60s": 1,
+            "rising": false,
+            "call": false,
+            "approx_time": false,
+            "standby": true,
+            "activity": null,
+            "burst": "9b18434d"
           }
         ]
       }

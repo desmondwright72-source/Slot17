@@ -107,6 +107,13 @@ enum LiveTileBuilder {
             state.call = top.call ? true : nil
             state.rising = top.rising ? true : nil
             state.others = i.othersActive > 0 ? i.othersActive : nil
+            if top.standby {
+                // An idle radio makes no sound: never the red of a beep or STRONG, and its own colour on the tile.
+                state.standby = true
+                state.radios = top.radios > 1 ? top.radios : nil
+                if state.tone.rank > LiveTileState.Tone.silent.rank { state.tone = .silent }
+                state.rising = top.trend == "rising" ? true : nil
+            }
         } else {
             state.phase = .listening
             if let previous = i.previous {
@@ -195,8 +202,14 @@ struct SoftwareNoteSeen {
 /// every update back until about 240, 20 to 36 minutes in, and then about 4 a minute, so beeps reached the tile late.
 /// Apple documents no such limit for updates made by the app itself.
 struct LiveTilePolicy {
-    /// Ordinary changes (another dB, another channel, a quieter colour) at most this often.
-    static let ordinaryGap: TimeInterval = 15
+    /// Ordinary changes (another dB, a quieter colour) at most this often. 20 s since 1.11.0: with a channel new to
+    /// the tile sent at once, the drive of 19 December 2026 replayed to 200 updates an hour against 201 before.
+    static let ordinaryGap: TimeInterval = 20
+    /// A channel not on the tile for this long is new: sent at once, not after the ordinary gap.
+    static let newChannelAfter: TimeInterval = 60
+    /// Smaller changes than these are not worth an update of their own: they go with the next one.
+    static let readableDB = 3
+    static let readableClock: TimeInterval = 15
     /// The server's `tile_gap_s` can make this longer, never shorter than `ordinaryGap`.
     var minInterval: TimeInterval = ordinaryGap {
         didSet { if minInterval < Self.ordinaryGap { minInterval = Self.ordinaryGap } }
@@ -208,12 +221,16 @@ struct LiveTilePolicy {
 
     private(set) var sent: LiveTileState?
     private(set) var sentAt: TimeInterval = -.infinity
+    /// When each channel was last on the tile.
+    private(set) var shownAt: [Int: TimeInterval] = [:]
 
     /// Changes that may not wait: a new beep, a problem or its end, a step up to red or STRONG, a new sighting,
-    /// news about the software, car data turning late. The rest can: quieter colours, calls, signal or no signal.
+    /// news about the software, car data turning late, the first signal after listening. The rest can: quieter
+    /// colours, calls, signal going. A channel new to the tile also goes at once (`isNewChannel`).
     static func isUrgent(_ old: LiveTileState?, _ new: LiveTileState) -> Bool {
         guard let old else { return true }
         return isProblem(old.phase) != isProblem(new.phase) || (isProblem(new.phase) && old.phase != new.phase)
+            || (old.phase != .signal && new.phase == .signal)
             || (new.lastAlert != nil && old.lastAlert != new.lastAlert) || old.demo != new.demo
             || (new.mark != nil && old.mark != new.mark)
             || (new.software != nil && old.software != new.software)
@@ -223,13 +240,45 @@ struct LiveTilePolicy {
 
     private static func isProblem(_ phase: LiveTileState.Phase) -> Bool { phase != .signal && phase != .listening }
 
+    /// A channel at the top that the tile has not shown for a minute: the user on CarPlay saw a new radio up to
+    /// 15 s late (20 December 2026). Replayed on 19 December: at once instead of a median 2.8 s and up to 10.8 s.
+    func isNewChannel(_ new: LiveTileState, now: TimeInterval) -> Bool {
+        guard new.phase == .signal, let channel = new.channel else { return false }
+        if sent?.phase == .signal && sent?.channel == channel { return false }
+        return now - (shownAt[channel] ?? -.infinity) > Self.newChannelAfter
+    }
+
+    /// A change a driver can read: not a dB or two, and not a newer burst on the same channel while the shown one
+    /// is under 15 s old. Those go with the next update or the keep-alive.
+    static func isReadableChange(_ old: LiveTileState?, _ new: LiveTileState) -> Bool {
+        guard let old else { return true }
+        var was = old, now = new
+        was.rev = nil
+        now.rev = nil
+        if was.phase == .signal, now.phase == .signal, was.channel == now.channel, was.tone == now.tone {
+            if let a = was.strength, let b = now.strength, abs(a - b) < readableDB {
+                now.strength = was.strength
+                now.level = was.level
+            }
+            if let a = was.heardAt, let b = now.heardAt, b >= a, b.timeIntervalSince(a) < readableClock {
+                now.heardAt = was.heardAt
+                now.burstID = was.burstID
+            }
+        }
+        return was != now
+    }
+
     func shouldSend(_ new: LiveTileState, now: TimeInterval) -> Bool {
-        if Self.isUrgent(sent, new) { return true }
-        if new != sent { return now - sentAt >= minInterval }
+        if Self.isUrgent(sent, new) || isNewChannel(new, now: now) { return true }
+        if Self.isReadableChange(sent, new) { return now - sentAt >= minInterval }
         return now - sentAt >= Self.keepAlive
     }
 
     mutating func didSend(_ state: LiveTileState, now: TimeInterval) {
+        // The channel shown until now was on the tile until now.
+        if let old = sent, old.phase == .signal, let channel = old.channel { shownAt[channel] = now }
+        if state.phase == .signal, let channel = state.channel { shownAt[channel] = now }
+        shownAt = shownAt.filter { now - $0.value <= Self.newChannelAfter }
         sent = state
         sentAt = now
     }
@@ -237,6 +286,7 @@ struct LiveTilePolicy {
     mutating func reset() {
         sent = nil
         sentAt = -.infinity
+        shownAt = [:]
     }
 }
 

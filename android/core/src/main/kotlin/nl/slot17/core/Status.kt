@@ -26,6 +26,16 @@ data class MeterRow(
     val rising: Boolean = false,
     /** A call pattern on this channel in the last 10 s. */
     val call: Boolean = false,
+    /** Only an idle radio's pulses on this channel, no match: a radio switched on, not talking (1.11.0). */
+    val standby: Boolean = false,
+    /** Idle radios on the channel now; 0 when none pulsed in the last 13 s. */
+    val radios: Int = 0,
+    /** Their level over half a minute: "rising", "steady" or "falling"; null when not known. */
+    val trend: String? = null,
+    /** How long the channel has been in the list, in seconds. */
+    val since: Double? = null,
+    /** The newest idle-radio pulse on the channel, standby or in use, in seconds; null when none in the last minute. */
+    val pulseAge: Double? = null,
 ) {
     /** An aircraft's channel (1.8.0): a radio in the air, not a vehicle on the road. */
     val air: Boolean get() = Aircraft.isAir(ch)

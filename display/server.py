@@ -460,6 +460,21 @@ def _opt(fn, x, *a):
     return None if x is None else fn(x, *a)
 
 
+TRENDS = ("rising", "steady", "falling")
+
+
+def _standby(c):
+    """A row's idle radios (publisher 1.11.0): only what an older publisher sent nothing of stays out."""
+    if "standby" not in c:
+        return {}
+    trend = c.get("trend")
+    if trend is not None and trend not in TRENDS:
+        raise ValueError
+    return {"standby": c.get("standby") is True, "radios": _int(c.get("radios", 0), 0, 64), "trend": trend,
+            "pulses_60s": _int(c.get("pulses_60s", 0), 0, 10**5), "since_s": _num(c.get("since_s", 0), 0, 10**6, 1),
+            "pulse_age_s": _opt(_num, c.get("pulse_age_s"), 0, 10**6)}
+
+
 def clean_state(p):
     """Rebuild an authenticated push from known, typed, bounded fields; ValueError if malformed."""
     if not isinstance(p, dict) or p.get("v") != 3:
@@ -498,7 +513,8 @@ def clean_state(p):
                        "age_s": _num(c.get("age_s"), 0, 3600), "hits_60s": _int(c.get("hits_60s"), 0, 10**6),
                        "activity": _opt(_str, c.get("activity"), 20),
                        "approx_time": bool(c.get("approx_time", False)),
-                       "rising": c.get("rising") is True, "call": c.get("call") is True})
+                       "rising": c.get("rising") is True, "call": c.get("call") is True,
+                       **_standby(c)})
     out_m = []
     for m in matches:
         if not isinstance(m, dict):

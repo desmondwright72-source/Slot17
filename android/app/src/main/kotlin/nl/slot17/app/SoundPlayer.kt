@@ -111,7 +111,9 @@ class SoundPlayer(context: Context, private val log: (String) -> Unit) {
                 .setBufferSizeInBytes(pcm.size)
                 .build()
             track.write(pcm, 0, pcm.size)
-            val focus = if (style == BeepStyle.MIX) null else AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            // A standby pip never lowers the music: it may come every 4 seconds.
+            val focus = if (style == BeepStyle.MIX || kind == SoundKind.STANDBY) null
+                else AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(attributes).build()
             focus?.let { audio.requestAudioFocus(it) }
             // Lowering the music takes a moment; the beep starts once it has.

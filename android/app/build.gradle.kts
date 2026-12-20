@@ -19,8 +19,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // The same numbers as the iPhone app, so update notices compare against one versions.json.
-        versionCode = 31
-        versionName = "1.12.5"
+        versionCode = 32
+        versionName = "1.13.0"
     }
 
     signingConfigs {

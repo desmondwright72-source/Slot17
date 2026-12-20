@@ -40,6 +40,14 @@ struct LiveTilePreviewScreen: View {
     /// An aircraft's channel (1.8.0): the helicopter beside the channel and in place of the bell.
     private var airAlert: LiveTileState.Alert { .init(urgent: false, channel: 194, strength: 38, at: Date().addingTimeInterval(-6)) }
     private var airSample: LiveTileState { sample(.signal, ch: 194, db: 38, level: 7, tone: .chime, heard: 2, alert: airAlert) }
+    /// Two idle radios on L184 (1.11.0): switched on, not talking, getting louder.
+    private var standbySample: LiveTileState {
+        var s = sample(.signal, ch: 184, db: 24, level: 5, tone: .silent, heard: 2, alert: chimeAlert, beeped: false)
+        s.standby = true
+        s.radios = 2
+        s.rising = true
+        return s
+    }
 
     var body: some View {
         NavigationStack {
@@ -60,6 +68,7 @@ struct LiveTilePreviewScreen: View {
                         carTile(markedSample)
                         carTile(sample(.signal, ch: 154, db: 55, level: 10, tone: .strong, frequent: true, heard: 1, alert: urgentAlert))
                         carTile(airSample)
+                        carTile(standbySample)
                         carTile(sample(.signal, ch: 119, db: 47, level: 9, tone: .chime, heard: 4, alert: chimeAlert))
                         carTile(sample(.signal, ch: 119, db: 41, level: 8, tone: .chime, heard: 2, alert: chimeAlert, beeped: false))
                         carTile(sample(.signal, ch: 60, db: 15, level: 3, tone: .silent, heard: 7, alert: chimeAlert))
@@ -69,6 +78,7 @@ struct LiveTilePreviewScreen: View {
                     section("Lock Screen") {
                         lockTile(sample(.signal, ch: 154, db: 55, level: 10, tone: .strong, frequent: true, heard: 1, alert: urgentAlert))
                         lockTile(airSample)
+                        lockTile(standbySample)
                         lockTile(sample(.signal, ch: 60, db: 15, level: 3, tone: .silent, heard: 7, alert: chimeAlert))
                         lockTile(sample(.listening, alert: chimeAlert))
                         lockTile(sample(.receiverQuiet))

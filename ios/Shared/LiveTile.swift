@@ -80,6 +80,10 @@ struct LiveTileState: Codable, Hashable {
     var beeped: Bool? = nil
     /// The car's data is a few seconds late, not yet lost.
     var slow: Bool? = nil
+    /// The shown channel has only an idle radio's 4-second pulses, no match: switched on, not talking (1.11.0).
+    var standby: Bool? = nil
+    /// Idle radios on the shown channel, when more than one.
+    var radios: Int? = nil
 
     static let placeholder = LiveTileState(phase: .listening, channel: nil, strength: nil, level: 0, tone: .none,
                                            frequent: false, heardAt: nil, lastAlert: nil,

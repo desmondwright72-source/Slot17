@@ -80,13 +80,19 @@ def state_file():
 
 
 def fingerprint(root):
-    """SHA-256 over every file the tests read (p0/ and tests/, without caches) and the runtime they ran on."""
+    """SHA-256 over every file the tests read (p0/ and tests/, without caches) and the runtime they ran on.
+
+    Not this computer's own measurements (*.local.json): the detector saves what it learned about the receiver's
+    frequency in p0/ after a drive (autocal.py, since 1.9.2), and until 1.10.1 that new file made the next start run
+    the whole suite: 157 to 161 s on a Raspberry Pi 5 before the receiver opened, three starts out of three after a
+    drive that learned (15 to 20 December 2026). No test reads them, and their content is checked at every start."""
     import numpy
     import scipy
     h = hashlib.sha256()
     for folder in ("p0", "tests"):
         for path in sorted((root / folder).rglob("*")):
-            if not path.is_file() or "__pycache__" in path.parts or path.suffix in (".pyc", ".updating"):
+            if (not path.is_file() or "__pycache__" in path.parts or path.suffix in (".pyc", ".updating")
+                    or path.name.endswith(".local.json")):
                 continue
             h.update(path.relative_to(root).as_posix().encode() + b"\0")
             h.update(hashlib.sha256(path.read_bytes()).digest())

@@ -409,8 +409,9 @@ class CallAndRisingTests(unittest.TestCase):
         self.assertIsNone(ch.add(pulse, "s", 100.1))
         row = ch.snapshot(100.2)[0]
         self.assertEqual((row["ch"], row["strength_db"], row["hits_60s"], row["id"]), (60, 40.0, 1, "s/w1-p60"))
-        self.assertIsNone(ch.add(dict(pulse, peak_snr_db=41.0, burst_mono=104.1), "s", 104.2))
-        self.assertEqual(ch.state[60]["seen"], 100.0)                    # held: not clearly louder, too soon
+        self.assertIsNone(ch.add(dict(pulse, peak_snr_db=35.0, burst_mono=104.1), "s", 104.2))
+        self.assertEqual(ch.state[60]["seen"], 104.1)                    # every pulse is news (1.11.0)...
+        self.assertEqual(ch.snapshot(104.3)[0]["strength_db"], 40.0)     # ...but the bar holds the loudest of 10 s
         ch.add(dict(pulse, peak_snr_db=45.0, burst_mono=108.2), "s", 108.3)
         self.assertEqual(ch.snapshot(108.4)[0]["strength_db"], 45.0)
         match = {"event_type": "candidate", "confirmed": True, "tetra_channel": 60, "frequency_hz": 381.5125e6,
@@ -420,6 +421,50 @@ class CallAndRisingTests(unittest.TestCase):
         for k in range(pub.MAX_CHANNELS + 2):
             ch.add(dict(pulse, tetra_channel=k + 1, burst_mono=110.0), "s", 110.1)
         self.assertIn(60, [r["ch"] for r in ch.snapshot(110.2)])          # matches are kept when there are too many
+
+    def test_standby_radios_their_trend_and_how_long_reach_the_phone(self):
+        """1.11.0: p0/standby.py follows each idle radio; its row says how many there are on the channel, whether they
+        are getting louder, since when the channel is in the list and how old the newest pulse is."""
+        ch = pub.Channels()
+        pulse = {"event_type": "pulse", "tetra_channel": 44, "frequency_hz": 381.1125e6, "peak_snr_db": 20.0,
+                 "strength_reliable": True, "event_id": "w1-p44", "burst_mono": 200.0, "radios": 1, "trend": None}
+        ch.add(pulse, "s", 200.1)
+        self.assertTrue(ch.take_nudge())
+        self.assertFalse(ch.take_nudge(), "once")
+        for k, db in enumerate((24.0, 28.0, 33.0), start=1):
+            ch.add(dict(pulse, peak_snr_db=db, event_id=f"w{k + 1}-p44", burst_mono=200.0 + 4.08 * k, radios=2,
+                        trend="rising" if k == 3 else "steady"), "s", 200.1 + 4.08 * k)
+        row = ch.snapshot(212.5)[0]
+        self.assertEqual((row["standby"], row["radios"], row["trend"], row["strength_db"]), (True, 2, "rising", 33.0))
+        self.assertEqual((row["since_s"], row["pulses_60s"], row["id"]), (12.5, 4, "s/w4-p44"))
+        self.assertAlmostEqual(row["pulse_age_s"], 0.26, places=2)
+        quiet = ch.snapshot(212.24 + pub.STANDBY_S + 0.1)[0]
+        self.assertEqual((quiet["radios"], quiet["trend"]), (0, None), "gone after its pulses stop")
+        self.assertIsNone(ch.add(dict(pulse, trend="nonsense", radios=-3, burst_mono=230.0), "s", 230.1))
+        self.assertEqual((ch.state[44]["trend"], ch.state[44]["radios"]), (None, 1))
+        match = {"event_type": "candidate", "confirmed": True, "tetra_channel": 44, "frequency_hz": 381.1125e6,
+                 "peak_snr_db": 30.0, "strength_reliable": True, "event_id": "w9-ch44", "burst_mono": 231.0}
+        ch.add(match, "s", 231.1)
+        row = ch.snapshot(231.2)[0]
+        self.assertEqual((row["standby"], row["radios"], row["since_s"]), (False, 1, 31.2), "a match: in use")
+
+    def test_a_channel_used_a_while_ago_shows_its_idle_radio_now(self):
+        """Its idle radio's pulses take the row 15 s after the last match, holding the loudest pulse, not the match."""
+        ch = pub.Channels()
+        match = {"event_type": "candidate", "confirmed": True, "tetra_channel": 44, "frequency_hz": 381.1125e6,
+                 "peak_snr_db": 40.0, "strength_reliable": True, "event_id": "w1-ch44", "burst_mono": 100.0}
+        ch.add(match, "s", 100.1)
+        pulse = {"event_type": "pulse", "tetra_channel": 44, "frequency_hz": 381.1125e6, "peak_snr_db": 18.0,
+                 "strength_reliable": True, "event_id": "w2-p44", "burst_mono": 108.0, "radios": 1, "trend": None}
+        ch.add(pulse, "s", 108.1)
+        row = ch.snapshot(108.2)[0]
+        self.assertEqual((row["standby"], row["strength_db"], row["id"]), (False, 40.0, "s/w1-ch44"), "in use 8 s ago")
+        ch.add(dict(pulse, event_id="w3-p44", burst_mono=116.16, peak_snr_db=16.0), "s", 116.2)
+        row = ch.snapshot(116.3)[0]
+        self.assertEqual((row["standby"], row["strength_db"], row["id"], row["hits_60s"]), (True, 18.0, "s/w3-p44", 1),
+                         "the loudest pulse of the last 10 s, not the match's 40 dB")
+        ch.add(dict(pulse, event_id="w4-p44", burst_mono=120.24, peak_snr_db=12.0), "s", 120.3)
+        self.assertEqual(ch.snapshot(120.4)[0]["strength_db"], 16.0, "the 18 dB pulse is 12 s old now")
 
     def test_the_publisher_carries_call_and_rising_to_the_phone(self):
         ch = pub.Channels()
@@ -441,6 +486,16 @@ class CallAndRisingTests(unittest.TestCase):
         clean = srv.clean_state(state)
         self.assertEqual((clean["channels"][0]["rising"], clean["channels"][0]["call"]), (True, False))
         self.assertEqual((clean["matches"][0]["call"], clean["matches"][0]["rising"]), (True, False))
+        self.assertNotIn("standby", clean["channels"][0], "an older publisher's rows stay as they were")
+        row = pub.Channels._row({"ch": 1, "id": "a", "freq_mhz": 380.0, "strength_db": 20.0, "seen": 99.0,
+                                 "hits": [], "activity": None, "approx_time": False, "first": 90.0, "pulse_seen": 99.0,
+                                 "radios": 2, "trend": "falling", "pulses": [(99.0, 20.0)]}, 100.0)
+        clean = srv.clean_state(dict(state, channels=[row]))["channels"][0]
+        self.assertEqual({k: clean[k] for k in ("standby", "radios", "trend", "pulses_60s", "since_s", "pulse_age_s")},
+                         {"standby": True, "radios": 2, "trend": "falling", "pulses_60s": 1, "since_s": 10.0,
+                          "pulse_age_s": 1.0})
+        with self.assertRaises(ValueError):
+            srv.clean_state(dict(state, channels=[dict(row, trend="closer")]))
 
 
 class ConnectionCardTests(unittest.TestCase):
@@ -1222,6 +1277,43 @@ class BluetoothPublisherTests(unittest.TestCase):
         self.pub.step(now_mono=50.1)
         answers = self.link.states()[-1]["ops"]
         self.assertEqual(answers, [{"id": "a" * 32, "kind": "doctor", "state": "done", "detail": "no problems"}])
+
+    def test_the_list_of_drives_is_made_beside_the_pushes(self):
+        """19 December 2026: made in line it held every push for 9.5 s, every five minutes, and the matches
+        recognised meanwhile reached the phone too old to sound."""
+        heartbeat(self.hb, self.s1)
+        started, release, rows = threading.Event(), threading.Event(), [{"session": "s", "matches": 3}]
+
+        def slow():
+            started.set()
+            release.wait(10)
+            return rows
+        self.pub.list_drives = slow
+        self.pub.step(now_mono=50)                                        # returns; the list is still being made
+        self.assertTrue(started.wait(5))
+        with open(self.s1 / "events.jsonl", "a") as fh:
+            fh.write(event(154, "e1", snr=30, mono=50.5) + "\n")
+        self.pub.step(now_mono=51)
+        self.assertEqual([m["ch"] for m in self.sent[-1]["matches"]], [154], "a match goes out meanwhile")
+        self.assertNotIn("drives", self.sent[-1])
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == "drives":
+                thread.join(5)
+        self.pub.step(now_mono=60)
+        self.assertEqual(self.sent[-1]["drives"], rows)
+
+        def broken():
+            raise OSError("the card is gone")
+        self.pub.list_drives, self.pub.drives_at = broken, -1e9
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.pub.step(now_mono=70)
+            for thread in threading.enumerate():
+                if thread.name == "drives":
+                    thread.join(5)
+        self.assertIn("the list could not be made (OSError)", out.getvalue())
+        self.assertFalse(self.pub.drives_busy)
+        self.assertEqual(self.sent[-1]["drives"], rows, "the last list stays")
 
     def test_a_long_state_drops_the_drives_first(self):
         heartbeat(self.hb, self.s1)

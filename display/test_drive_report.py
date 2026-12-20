@@ -34,6 +34,33 @@ def pi_log(summary_utc, seconds, matches):
             "[150.0] raspberry python3[2]: modem: no data session (ppp_connecting; LTE, 1 bars)\n")
 
 
+class WhatThePhoneNoLongerHad(unittest.TestCase):
+    """19 December 2026: nine sightings read "0 sounds, 0 matches" because the phone had dropped that half hour."""
+
+    def text(self, matches):
+        data = drive_data()
+        data["alerts"] = [{"id": f"s/w{i}-ch119", "channel": 119, "strength": 40.0, "age": 0.5, "sound": "chime",
+                           "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1794684600 + i))}      # from 19:30:00
+                          for i in range(matches)]
+        data["sightings"] = [{"seenAt": "2026-11-14T19:25:00Z", "label": "police"},
+                             {"seenAt": "2026-11-14T19:30:30Z", "label": "police", "note": "at the lights"},
+                             {"seenAt": "2026-11-14T19:35:00Z", "label": "ambulance"}]
+        return drive_report.report(data, {})
+
+    def test_a_sighting_older_than_a_full_upload_s_oldest_match_has_no_data(self):
+        text = self.text(drive_report.APP_KEEPS)
+        self.assertIn("those before 19:30:00 UTC are not in this upload", text)
+        self.assertIn("19:25:00Z police: no data", text)
+        self.assertIn('19:30:30Z police: no data', text, "its minute before is only half there")
+        self.assertIn('note "at the lights"', text)
+        self.assertIn("19:35:00Z ambulance: 61 sound(s) in the minute before", text)
+
+    def test_an_upload_that_is_not_full_is_believed(self):
+        text = self.text(drive_report.APP_KEEPS - 1)
+        self.assertNotIn("not in this upload", text)
+        self.assertIn("19:25:00Z police: 0 sound(s) in the minute before; 0 match(es) within a minute", text)
+
+
 class Report(unittest.TestCase):
     def folder(self):
         tmp = tempfile.TemporaryDirectory()

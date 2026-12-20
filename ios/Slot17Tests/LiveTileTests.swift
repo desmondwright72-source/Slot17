@@ -279,6 +279,25 @@ final class LiveTileBuilderTests: XCTestCase {
         XCTAssertNil(LiveTileBuilder.make(input(alert: alert(.warning, secondsAgo: 5))).lastAlert)
     }
 
+    func testAnIdleRadioIsShownInItsOwnColourAndNeverAsABeep() {
+        var i = input(db: 55)
+        i.top?.standby = true
+        i.top?.radios = 2
+        i.top?.trend = "rising"
+        let state = LiveTileBuilder.make(i)
+        XCTAssertEqual(state.standby, true)
+        XCTAssertEqual(state.radios, 2)
+        XCTAssertEqual(state.rising, true)
+        XCTAssertEqual(state.tone, .silent, "no sound, so neither the red of a beep nor STRONG")
+        XCTAssertEqual(state.actionSymbol, "antenna.radiowaves.left.and.right")
+        i.top?.radios = 1
+        i.top?.trend = "falling"
+        let one = LiveTileBuilder.make(i)
+        XCTAssertNil(one.radios, "one radio needs no count")
+        XCTAssertNil(one.rising)
+        XCTAssertNil(LiveTileBuilder.make(input(db: 55)).standby)
+    }
+
     func testTheStateStaysFarBelowTheFourKilobyteLimit() throws {
         var s = LiveTileBuilder.make(input(db: 55, frequent: true, alert: alert(.urgent, secondsAgo: 3)))
         s.badge = String(repeating: "W", count: 10)
@@ -343,34 +362,64 @@ final class LiveTilePolicyTests: XCTestCase {
         XCTAssertTrue(p.shouldSend(state(), now: 160), "moves the stale date on")
     }
 
-    func testOrdinaryChangesWaitFifteenSeconds() {
+    func testOrdinaryChangesWaitTwentySeconds() {
         var p = LiveTilePolicy()
         p.didSend(state(db: 30), now: 100)
-        XCTAssertFalse(p.shouldSend(state(db: 31), now: 114.9))
-        XCTAssertTrue(p.shouldSend(state(db: 31), now: 115))
+        XCTAssertFalse(p.shouldSend(state(db: 33), now: 119.9))
+        XCTAssertTrue(p.shouldSend(state(db: 33), now: 120))
     }
 
-    func testAnotherChannelIsAnOrdinaryChange() {
+    func testADbOrTwoWaitsForTheKeepAlive() {
+        var p = LiveTilePolicy()
+        p.didSend(state(db: 30), now: 100)
+        XCTAssertFalse(p.shouldSend(state(db: 32), now: 130), "nobody reads 2 dB while driving")
+        XCTAssertTrue(p.shouldSend(state(db: 32), now: 160))
+    }
+
+    func testANewerBurstOnTheSameChannelWaitsUntilTheShownOneIsFifteenSecondsOld() {
+        var p = LiveTilePolicy()
+        let shown = Date(timeIntervalSince1970: 1_800_000_000)
+        var first = state()
+        first.heardAt = shown
+        p.didSend(first, now: 100)
+        var newer = first
+        newer.heardAt = shown.addingTimeInterval(5)
+        XCTAssertFalse(p.shouldSend(newer, now: 130), "the tile's clock counts on by itself")
+        newer.heardAt = shown.addingTimeInterval(16)
+        XCTAssertTrue(p.shouldSend(newer, now: 120))
+    }
+
+    func testANewChannelGoesAtOnceButOneShownThisMinuteWaits() {
         var p = LiveTilePolicy()
         p.didSend(state(), now: 100)
         var other = state()
         other.channel = 60
-        XCTAssertFalse(p.shouldSend(other, now: 101), "no beep came with it, so it can wait")
-        XCTAssertTrue(p.shouldSend(other, now: 115))
+        XCTAssertTrue(p.shouldSend(other, now: 101), "a radio new to the tile is what the driver looks for")
+        p.didSend(other, now: 101)
+        XCTAssertFalse(p.shouldSend(state(), now: 110), "102 was on the tile until a moment ago")
+        XCTAssertTrue(p.shouldSend(state(), now: 121))
+        var third = state()
+        third.channel = 33
+        XCTAssertTrue(p.shouldSend(third, now: 110))
+        var later = LiveTilePolicy()
+        later.didSend(state(), now: 100)
+        later.didSend(other, now: 101)
+        XCTAssertTrue(later.shouldSend(state(), now: 162), "off the tile for a minute counts as new again")
     }
 
     func testTheServerCanOnlyMakeTheSpacingLonger() {
         var p = LiveTilePolicy()
         p.minInterval = 3
-        XCTAssertEqual(p.minInterval, 15, "3 s used up what iOS allows in half an hour")
+        XCTAssertEqual(p.minInterval, 20, "3 s used up what iOS allows in half an hour")
         p.minInterval = 30
         p.didSend(state(db: 30), now: 100)
-        XCTAssertFalse(p.shouldSend(state(db: 31), now: 115))
-        XCTAssertTrue(p.shouldSend(state(db: 31), now: 130))
+        XCTAssertFalse(p.shouldSend(state(db: 34), now: 120))
+        XCTAssertTrue(p.shouldSend(state(db: 34), now: 130))
     }
 
-    func testSignalOrNoSignalWaitsButAProblemAndItsEndDoNot() {
-        XCTAssertFalse(LiveTilePolicy.isUrgent(state(.listening), state(.signal, tone: .weak)))
+    func testTheFirstSignalAProblemAndItsEndGoAtOnce() {
+        XCTAssertTrue(LiveTilePolicy.isUrgent(state(.listening), state(.signal, tone: .weak)),
+                      "the first radio after a quiet spell: replayed, it cost one update in 3.6 hours")
         XCTAssertFalse(LiveTilePolicy.isUrgent(state(.signal), state(.listening)))
         XCTAssertTrue(LiveTilePolicy.isUrgent(state(.signal), state(.stopped)))
         XCTAssertTrue(LiveTilePolicy.isUrgent(state(.linkLost), state(.stopped)))

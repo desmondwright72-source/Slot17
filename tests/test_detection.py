@@ -155,5 +155,32 @@ class DetectionTests(unittest.TestCase):
         self.assertIsNotNone(ctx.stats.last_success_utc)
 
 
+class DominantBurstTests(unittest.TestCase):
+    """1.11.0: the closest radio's burst was flagged as a broadband moment by its own receiver copies and checked last."""
+
+    @staticmethod
+    def hit(ch, at, db, shared=True):
+        return {"tetra_channel": ch, "burst_intervals_s": [(at, at + 0.014)], "burst_peaks_db": [db],
+                "coincident_channels": shared, "impulsive": shared, "coincident_burst_starts_s": [at] if shared else []}
+
+    def test_a_burst_far_over_its_copies_is_released_and_the_copies_are_not(self):
+        hits = [self.hit(33, 0.100, 57.0), self.hit(80, 0.1004, 30.0), self.hit(120, 0.1008, 25.0),
+                self.hit(150, 0.0999, 20.0), self.hit(34, 0.1001, 50.0)]
+        detect.release_dominant(hits)
+        # Neighbours are never compared with each other (impulse.ADJACENT_GUARD_CH): L34 too stands far over the rest.
+        self.assertEqual([(h["tetra_channel"], h["coincident_channels"]) for h in hits],
+                         [(33, False), (80, True), (120, True), (150, True), (34, False)])
+        self.assertEqual((hits[0]["coincident_burst_starts_s"], hits[0]["dominant_bursts"]), ([], 1))
+
+    def test_a_real_broadband_moment_stays_one(self):
+        hits = [self.hit(33, 0.100, 38.0), self.hit(80, 0.1004, 30.0), self.hit(120, 0.1008, 32.0),
+                self.hit(150, 0.0999, 29.0)]
+        detect.release_dominant(hits)
+        self.assertTrue(all(h["coincident_channels"] for h in hits), "under 10 dB over the rest")
+        lone = [self.hit(33, 0.100, 57.0)]
+        detect.release_dominant(lone)
+        self.assertTrue(lone[0]["coincident_channels"], "nothing else to compare with: left as it was")
+
+
 if __name__ == "__main__":
     unittest.main()

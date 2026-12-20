@@ -130,6 +130,16 @@ data class ChannelRow(
     val rising: Boolean? = null,
     /** A call pattern on the channel in the last 10 s. Traffic, not identity. */
     val call: Boolean? = null,
+    /** Car computer 1.11.0: no match in the last minute, only the 4-second pulses of a radio switched on, not talking. */
+    val standby: Boolean? = null,
+    /** Idle radios on the channel now, each told apart by its own 4.08 s rhythm; 0 when none pulsed lately. */
+    val radios: Int? = null,
+    /** Their level over half a minute: "rising", "steady" or "falling". Louder is not nearer. */
+    val trend: String? = null,
+    /** How long the channel has been in the list, in seconds. */
+    @SerialName("since_s") val sinceS: Double? = null,
+    @SerialName("pulses_60s") val pulses60: Int? = null,
+    @SerialName("pulse_age_s") val pulseAge: Double? = null,
 )
 
 @Serializable

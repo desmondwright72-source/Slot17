@@ -69,6 +69,8 @@ object C {
     val red = Color(0xFFFF4D4F)
     val grey = Color(0xFF3A4452)
     val blue = Color(0xFF4EA3FF)
+    /** Idle radios: switched on, not talking (1.11.0). Violet, as on the web page; never a colour of the sounds. */
+    val violet = Color(0xFFB693FF)
     val segmentOff = Color(0xFF1B222D)
 
     fun level(l: Level) = when (l) { Level.OK -> green; Level.WARN -> yellow; Level.BAD -> red; Level.IDLE -> dim }

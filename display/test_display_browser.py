@@ -719,6 +719,50 @@ class BrowserTests(unittest.TestCase):
         self.feed("air3", 3, 178, 40.0, "air3/g")                          # a ground channel still chimes
         self.wait(page, self.TONE_COUNT, 2)
 
+    def standby_push(self, session, seq, pulse_age, cid, ch=184):
+        row = channel(ch, 22.0, pulse_age, cid)
+        row.update(standby=True, radios=1, trend="steady", since_s=30.0, pulses_60s=8, pulse_age_s=pulse_age)
+        self.push({"v": 2, "seq": seq, "session": session, "detector": {"state": "running", "windows": seq},
+                   "channels": [row], "matches": []})
+
+    PIPS = "window.__freqs.filter(f => f === 880).length"
+
+    def test_a_radio_on_standby_is_silent_unless_asked(self):
+        page = self.urgent_page("sb1")
+        self.standby_push("sb1", 2, 0.3, "sb1/p1")
+        self.wait(page, "document.querySelectorAll('.meter.standby').length", 1)
+        time.sleep(0.8)
+        self.assertEqual(page.evaluate(self.TONE_COUNT), 0)
+        self.assertEqual(page.evaluate("document.querySelector('#standbyChoice [aria-checked=true]').dataset.v"), "Off")
+
+    def test_every_pulse_ticks_softly_once_per_pulse_and_never_chimes(self):
+        page = self.urgent_page("sb2", init="localStorage.setItem('s17cfg', JSON.stringify({standbySound: 'Every pulse'}));")
+        self.standby_push("sb2", 2, 0.3, "sb2/p1")
+        self.wait(page, self.PIPS, 1)
+        time.sleep(0.6)
+        self.standby_push("sb2", 3, 0.9, "sb2/p1")              # the same pulse in a later update: no second tick
+        time.sleep(1.2)
+        self.assertEqual(page.evaluate(self.PIPS), 1)
+        self.standby_push("sb2", 4, 0.2, "sb2/p2")              # the next pulse
+        self.wait(page, self.PIPS, 2)
+        self.assertEqual(page.evaluate("window.__freqs.filter(f => f !== 880).length"), 0, "never a chime")
+
+    def test_no_standby_tick_on_an_aircraft_channel_when_aircraft_sound_is_off(self):
+        page = self.urgent_page("sb4", init="localStorage.setItem('s17cfg', "
+                                "JSON.stringify({standbySound: 'Every pulse', aircraft: false}));")
+        self.standby_push("sb4", 2, 0.3, "sb4/p1", ch=195)
+        self.wait(page, "document.querySelectorAll('.meter.standby').length", 1)
+        time.sleep(0.8)
+        self.assertEqual(page.evaluate(self.TONE_COUNT), 0)
+
+    def test_the_standby_choice_is_kept_and_plays_its_tick(self):
+        page = self.urgent_page("sb3")
+        page.evaluate("document.getElementById('sheet').hidden = false")
+        page.click("#standbyChoice [data-v='New radio']")
+        self.wait(page, self.PIPS, 1)
+        self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('s17cfg')).standbySound"), "New radio")
+        self.assertIn("first show", page.evaluate("document.getElementById('standbyHint').textContent"))
+
     def test_a_stopped_detector_never_plays_the_urgent_beep(self):
         page = self.urgent_page("u9")
         self.push({"v": 2, "seq": 2, "session": "u9", "detector": {"state": "stopped"},

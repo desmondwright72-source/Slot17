@@ -127,6 +127,7 @@ final class AppModel: ObservableObject {
     private var demoStart = Mono.now()
     private var demoSeq = 0
     private var demoBeat = 0
+    private var standbyTicker = StandbyTicker()
     private var lastResend = -Double.infinity
     private var lastOpsAt = -Double.infinity
     private var lastHistorySave = Mono.now()
@@ -615,6 +616,8 @@ final class AppModel: ObservableObject {
     private func soundResult(_ result: AudioAlerts.Result) {
         switch result {
         case .played(let kind, let peak):
+            // A standby pip can come every 4 seconds: the log would hold little else.
+            if kind == .standby { return }
             note(String(format: "sound played: %@, peak %.1f dBFS, output %@", kind.rawValue, peak, audio.routeName))
         case .failed(let kind, let why):
             note("PROBLEM sound \(kind.rawValue) \(why)")
@@ -1083,7 +1086,9 @@ final class AppModel: ObservableObject {
                 return MeterRow(ch: $0.ch, freqMHz: $0.freqMHz, strength: $0.strength, age: age,
                                 hits60: $0.hits60, approxTime: $0.approxTime ?? false,
                                 frequent: $0.activity == "active" && age < 15,
-                                rising: ($0.rising ?? false) && age < 20, call: $0.call ?? false)
+                                rising: ($0.rising ?? false) && age < 20, call: $0.call ?? false,
+                                standby: $0.standby ?? false, radios: $0.radios ?? 0, trend: $0.trend, since: $0.sinceS,
+                                pulseAge: $0.pulseAge.map { ($0 * 2).rounded(.down) / 2 })
             })
         } else if bars, let frame = tracker.frame, let state {
             let elapsed = tracker.elapsed(frame, now)
@@ -1093,10 +1098,21 @@ final class AppModel: ObservableObject {
                 return MeterRow(ch: $0.ch, freqMHz: $0.freqMHz, strength: $0.strength, age: age,
                                 hits60: $0.hits60, approxTime: $0.approxTime ?? false,
                                 frequent: $0.activity == "active" && age < 15,
-                                rising: ($0.rising ?? false) && age < 20, call: $0.call ?? false)
+                                rising: ($0.rising ?? false) && age < 20, call: $0.call ?? false,
+                                standby: $0.standby ?? false, radios: $0.radios ?? 0, trend: $0.trend, since: $0.sinceS,
+                                pulseAge: $0.pulseAge.map { (($0 + elapsed) * 2).rounded(.down) / 2 })
             })
         }
         rows = Meters.holdBeep(rows, alerts.first { $0.sound == .urgent || $0.sound == .chime }, now: Date())
+        // Idle radios (1.11.0), only if the operator chose a sound for them. Checked at this tick, so behind the
+        // screen up to a second late: it is a pip, not an alert.
+        // Aircraft channels follow the aircraft sound switch, as matches do, and a chime, urgent beep or call tone
+        // in the last second keeps the pip back: it must never blur a sound that means more.
+        let heard = settings.aircraftSound ? rows : rows.filter { !$0.air }
+        let alertJustNow = alerts.prefix(3).contains { $0.sound != nil && Date().timeIntervalSince($0.at) < 1 }
+        if standbyTicker.step(heard, mode: settings.standbySound, now: now), settings.sound, now >= mutedUntil, !alertJustNow {
+            if let refused = audio.play(.standby) { note("standby pip not played: \(refused)") }
+        }
         let more = max(0, rows.count - 3)
         if more != moreChannels { moreChannels = more }
         let extra = Array(rows.dropFirst(3).prefix(6))
@@ -1768,6 +1784,11 @@ final class AppModel: ObservableObject {
                     ChannelRow(ch: 60, freqMHz: 381.5125, strength: isScreenshot ? 9.8 : 14.2, age: 9, hits60: 3,
                                approxTime: false),
                     ChannelRow(ch: 194, freqMHz: 384.8625, strength: 26, age: 4, hits60: 2, approxTime: false),   // an aircraft's (1.8.0)
+                    // Two idle radios (1.11.0): their pulses come every 4.08 s, and they get louder after 10 s.
+                    ChannelRow(ch: 184, freqMHz: 384.6125, strength: isScreenshot ? 24.2 : 17 + min(9, max(0, t - 10) * 0.3),
+                               age: t.truncatingRemainder(dividingBy: 4.08), hits60: 1, approxTime: false,
+                               standby: true, radios: 2, trend: t > 10 && t < 40 ? "rising" : "steady", sinceS: 40 + t,
+                               pulses60: 14),
                 ],
                 matches: isScreenshot ? [] : matches, features: [],
                 pi: PiHealth(uptime: 1240, temperature: 52.4, load: 1.8, diskFreeGB: 96.2, memFreeMB: 6120,

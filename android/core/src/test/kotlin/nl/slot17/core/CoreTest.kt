@@ -240,3 +240,92 @@ class NoticesTest {
         assertNull(f.step(FaultNotices.Input(null, receiverQuiet = true), 400.0), "no fresh data: no notice")
     }
 }
+
+/** The standby pip (1.11.0), as StandbyTickerTests in AlertEngineTests.swift. */
+class StandbyTickerTest {
+    private fun row(ch: Int = 184, age: Double, radios: Int = 1, trend: String? = "steady", standby: Boolean = true) =
+        MeterRow(ch, 384.6125, 20.0, age, 1, false, standby = standby, radios = radios, trend = trend)
+
+    @Test
+    fun offNeverSounds() {
+        val t = StandbyTicker()
+        for (step in 0 until 168) {
+            val now = step * 0.25
+            assertFalse(t.step(listOf(row(age = now % 4.08)), StandbySound.OFF, now))
+        }
+    }
+
+    @Test
+    fun everyPulseSoundsOncePerPulse() {
+        val t = StandbyTicker()
+        var pips = 0
+        for (step in 0 until 168) {
+            val now = step * 0.25
+            if (t.step(listOf(row(age = now % 4.08)), StandbySound.EVERY_PULSE, now)) pips++
+        }
+        assertEquals(11, pips)
+    }
+
+    @Test
+    fun newRadioSoundsOnlyForWhatIsNew() {
+        val t = StandbyTicker()
+        val m = StandbySound.NEW_RADIO
+        assertTrue(t.step(listOf(row(age = 0.5)), m, 0.0), "a new channel")
+        assertFalse(t.step(listOf(row(age = 1.0)), m, 1.0))
+        assertFalse(t.step(listOf(row(age = 0.2)), m, 5.0), "its next pulse")
+        assertTrue(t.step(listOf(row(age = 0.2, radios = 2)), m, 9.0), "a second radio")
+        assertFalse(t.step(listOf(row(age = 0.2, radios = 2)), m, 13.0))
+        assertTrue(t.step(listOf(row(age = 0.2, radios = 2, trend = "rising")), m, 17.0), "getting louder")
+        assertFalse(t.step(listOf(row(age = 0.2, radios = 2, trend = "rising")), m, 21.0), "still getting louder")
+        assertFalse(t.step(listOf(row(age = 0.2, radios = 1)), m, 25.0), "one fewer")
+        assertTrue(t.step(listOf(row(age = 0.5)), m, 200.0), "back after a quiet spell")
+    }
+
+    @Test
+    fun switchingTheSoundOnNeverPipsForRadiosAlreadyShown() {
+        val t = StandbyTicker()
+        assertFalse(t.step(listOf(row(age = 0.5)), StandbySound.OFF, 0.0))
+        assertFalse(t.step(listOf(row(age = 1.5)), StandbySound.NEW_RADIO, 1.0))
+    }
+
+    @Test
+    fun aChannelInUseAndPulsesTogetherGiveNoExtraPips() {
+        val t = StandbyTicker()
+        assertFalse(t.step(listOf(row(age = 0.5, standby = false)), StandbySound.EVERY_PULSE, 0.0))
+        assertTrue(t.step(listOf(row(60, age = 0.2)), StandbySound.EVERY_PULSE, 1.0))
+        assertFalse(t.step(listOf(row(60, age = 0.45), row(61, age = 0.1)), StandbySound.EVERY_PULSE, 1.25), "one pip for both")
+    }
+
+    @Test
+    fun aPulseOnAChannelInUseCountsToo() {
+        val t = StandbyTicker()
+        val inUse = row(age = 20.0, standby = false)
+        assertTrue(t.step(listOf(inUse.copy(pulseAge = 0.5)), StandbySound.EVERY_PULSE, 0.0))
+        assertFalse(t.step(listOf(inUse.copy(pulseAge = 3.5)), StandbySound.EVERY_PULSE, 3.0))
+        assertTrue(t.step(listOf(inUse.copy(pulseAge = 0.0)), StandbySound.EVERY_PULSE, 4.08))
+        assertFalse(t.step(listOf(inUse.copy(pulseAge = 14.0)), StandbySound.NEW_RADIO, 18.0), "no pulse for 14 s")
+    }
+
+    @Test
+    fun settingsSavedBeforeItHaveNoStandbySoundAndThePipIsSoft() {
+        assertEquals(StandbySound.OFF, ProtocolJson.decodeFromString(AlertSettings.serializer(), "{}").standbySound)
+        assertNull(SoundKind.STANDBY.builtIn.problem)
+        assertTrue(SoundKind.STANDBY.builtIn.peak < SoundKind.CALL.builtIn.peak, "softer than every alert")
+    }
+
+    @Test
+    fun theCompactFramesStandbyKeepsTheRadiosFromTheWholeState() {
+        val compact = listOf(ChannelRow(184, 384.6125, 21.4, 0.2, 1, false, standby = true),
+            ChannelRow(60, 381.5125, 30.0, 0.1, 4, false, standby = false))
+        val whole = listOf(ChannelRow(184, 384.6125, 19.0, 2.0, 1, false, standby = true, radios = 2, trend = "rising",
+            sinceS = 75.0, pulses60 = 12, pulseAge = 2.0),
+            ChannelRow(60, 381.5125, 30.0, 1.0, 4, false, standby = false, radios = 1, pulseAge = 1.5))
+        val merged = BluetoothFeed.withStandby(compact, whole, 0.5)
+        assertEquals(0.2, merged[0].pulseAge, "a standby row's own burst is its newest pulse")
+        assertEquals(2.0, merged[1].pulseAge, "in use: the whole state's, aged to the frame")
+        assertEquals(2, merged[0].radios)
+        assertEquals("rising", merged[0].trend)
+        assertEquals(21.4, merged[0].strength)
+        assertNull(BluetoothFeed.withStandby(compact, emptyList())[0].radios)
+    }
+}

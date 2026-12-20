@@ -16,6 +16,8 @@ data class AlertSettings(
     val repeatNeeded: Boolean = false,
     /** Sound for the aircraft channels (1.8.0); off, a helicopter in the air only shows on the meters. */
     val aircraftSound: Boolean = true,
+    /** Sound for idle radios (1.11.0): switched on, not talking. Off: they only show, in violet. */
+    val standbySound: StandbySound = StandbySound.OFF,
     val antennaWarning: Boolean = true,
     val linkLostTone: Boolean = true,
     val volume: Double = 1.0,
@@ -111,7 +113,79 @@ data class AlertSettings(
     }
 }
 
+/**
+ * When idle radios make a sound. They are not radios in use, and a tick on every pulse can come hundreds of times an
+ * hour, so it is a choice here, and Off stays the default.
+ */
 @Serializable
+enum class StandbySound(val title: String) {
+    @SerialName("Off") OFF("Off"),
+    @SerialName("New radio") NEW_RADIO("New radio"),
+    @SerialName("Every pulse") EVERY_PULSE("Every pulse"),
+}
+
+/**
+ * Decides, step by step from the meter rows, when an idle radio sounds. Port of StandbyTicker in AlertEngine.swift.
+ * Every pulse: each time a standby channel's newest pulse is newer than before. New radio: a standby channel not
+ * heard for a minute, more radios on a channel than in the last minute, or a channel's radios getting louder.
+ */
+class StandbyTicker {
+    private val lastAge = mutableMapOf<Int, Double>()
+    private val seenAt = mutableMapOf<Int, Double>()
+    private val most = mutableMapOf<Int, Pair<Int, Double>>()
+    private val lastTrend = mutableMapOf<Int, String?>()
+    private val risingAt = mutableMapOf<Int, Double>()
+    private var pipAt = Double.NEGATIVE_INFINITY
+
+    /** True when a pip should play now. Run it at every step, also with the sound off. */
+    fun step(rows: List<MeterRow>, mode: StandbySound, now: Double): Boolean {
+        var due = false
+        for (row in rows) {
+            // Every channel with a pulse lately, standby or in use (6 in 10 of the pulses of 19 December came on a
+            // channel with a match in the last 15 s): its newest pulse decides.
+            val age = row.pulseAge ?: (if (row.standby) row.age else null) ?: continue
+            if (age > PRESENT) continue
+            val ch = row.ch
+            // A new pulse brings the age back near zero. A late push makes an age look up to a second younger than
+            // it is, so only a larger step down to a young age counts.
+            val newer = age <= FRESH_AGE && (lastAge[ch]?.let { age <= it - NEWER_BY } ?: true)
+            val back = now - (seenAt[ch] ?: Double.NEGATIVE_INFINITY) > NEW_AFTER
+            val recent = most[ch]?.takeIf { now - it.second <= NEW_AFTER }?.first
+            val more = recent?.let { row.radios > it } ?: false
+            if (row.radios >= (recent ?: 0)) most[ch] = row.radios to now
+            var louder = false
+            if (row.trend == "rising" && lastTrend[ch] != "rising" && now - (risingAt[ch] ?: Double.NEGATIVE_INFINITY) > NEW_AFTER) {
+                risingAt[ch] = now
+                louder = true
+            }
+            lastTrend[ch] = row.trend
+            when (mode) {
+                StandbySound.OFF -> {}
+                StandbySound.EVERY_PULSE -> due = due || newer
+                StandbySound.NEW_RADIO -> due = due || back || more || louder
+            }
+            lastAge[ch] = age
+            seenAt[ch] = now
+        }
+        if (!due || now - pipAt < MIN_GAP) return false
+        pipAt = now
+        return true
+    }
+
+    companion object {
+        /** What counts as new again after this long. */
+        const val NEW_AFTER = 60.0
+        /** Never two pips closer than this: radios on different channels pulse within moments of each other. */
+        const val MIN_GAP = 0.6
+        /** A channel's idle radios count as there while its newest pulse is at most this old (the Pi's STANDBY_S). */
+        const val PRESENT = 13.0
+        /** A pulse counts as new when its age is at most this, and this much below the age seen before. */
+        /** Simulated with late pushes (10 min, up to 1 s of 4G delay): 1,474 pips for 1,470 pulses; any 0.3 s step gave 1,812. */
+        const val FRESH_AGE = 2.0
+        const val NEWER_BY = 1.0
+    }
+}
+
 enum class BeepStyle(val title: String) {
     @SerialName("Over music") MIX("Over music"),
     @SerialName("Lower music") DUCK("Lower music"),
@@ -127,7 +201,9 @@ enum class SoundKind {
     @SerialName("warning") WARNING,
     @SerialName("linkLost") LINK_LOST,
     /** A short blip: a widget tap was recorded. Not an alert. */
-    @SerialName("marked") MARKED;
+    @SerialName("marked") MARKED,
+    /** A soft pip for an idle radio (1.11.0), when the operator chose one. Not an alert, never logged as one. */
+    @SerialName("standby") STANDBY;
 
     /** The sounds the app had before remote settings existed; used until the server says otherwise. */
     val builtIn: SoundSpec
@@ -142,6 +218,8 @@ enum class SoundKind {
             LINK_LOST -> SoundSpec("sine", 0.5, 0.03, 0.47,
                 notes = listOf(listOf(523.0, 0.0, 0.5), listOf(392.0, 0.22, 0.5), listOf(294.0, 0.44, 0.5)))
             MARKED -> SoundSpec("sine", 0.5, 0.005, 0.05, notes = listOf(listOf(1175.0, 0.0, 0.08), listOf(1568.0, 0.09, 0.12)))
+            // One short, soft pip, below every alert: it may come every 4 seconds.
+            STANDBY -> SoundSpec("sine", 0.28, 0.004, 0.04, notes = listOf(listOf(880.0, 0.0, 0.06)))
         }
 
     companion object {

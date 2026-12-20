@@ -36,6 +36,7 @@ candidate on its own.
     python detect.py <capture.iq>
 """
 import argparse
+import bisect
 import json
 import os
 import sys
@@ -487,7 +488,56 @@ def detect(ch, threshold_db=DEFAULT_THRESHOLD_DB, downlink_channels=None,
         if clustered.get(h["tetra_channel"]):
             h["coincident_burst_starts_s"] = sorted(clustered[h["tetra_channel"]])
         h["interference_policy"] = "coincidence is advisory; require physical-layer evidence"
+    release_dominant(hits)
     return sorted(hits, key=lambda h: -h["peak_snr_db"])
+
+
+# A strong burst makes copies of itself in this receiver, on channels far away and at the same moment (pulse.py
+# measured them), so the closest radio's own burst sits in a "broadband moment" and was checked last: on the drive of
+# 19 December 2026 39 % of matches of 50 dB and more were flagged, 5 % at 35-50 dB, none under 35. A burst this far
+# over every other channel's in its moment is the cause, not a copy. On 119 recordings this released 28 bursts and
+# lost no match, and matches were written 57 ms sooner in the middle (up to 127 ms).
+DOMINANT_DB = 10.0
+
+
+def release_dominant(hits):
+    """Take a burst that stands DOMINANT_DB over everything else in its broadband moment out of that moment; a
+    candidate left with none is no longer flagged. The copies around it stay flagged.
+
+    The bursts are sorted once and each shared one looks only at its own moment, stopping as soon as another is
+    within DOMINANT_DB: comparing every burst with every other took 336 ms with 200 flagged candidates of 20 bursts
+    on a PC, more than a whole window, and this takes 2 ms with the same results."""
+    if not any(h.get("coincident_channels") for h in hits):
+        return
+    bursts = sorted((a, h["tetra_channel"], p) for h in hits
+                    for (a, _), p in zip(h.get("burst_intervals_s") or [], h.get("burst_peaks_db") or []) if p is not None)
+    tol, guard = impulse.COINCIDENCE_TOL_S, impulse.ADJACENT_GUARD_CH
+    for h in hits:
+        shared = h.get("coincident_burst_starts_s")
+        if not h.get("coincident_channels") or not shared:
+            continue
+        level = {a: p for (a, _), p in zip(h.get("burst_intervals_s") or [], h.get("burst_peaks_db") or [])}
+        keep = []
+        for a in shared:
+            own = level.get(a)
+            loudest = None
+            if own is not None:
+                for i in range(bisect.bisect_left(bursts, (a - tol,)), len(bursts)):
+                    t, c, q = bursts[i]
+                    if t > a + tol:
+                        break
+                    if abs(c - h["tetra_channel"]) > guard:
+                        loudest = q if loudest is None else max(loudest, q)
+                        if own < loudest + DOMINANT_DB:
+                            break
+            if loudest is not None and own >= loudest + DOMINANT_DB:
+                continue
+            keep.append(a)
+        if len(keep) < len(shared):
+            h["coincident_burst_starts_s"] = keep
+            h["dominant_bursts"] = len(shared) - len(keep)
+            if not keep:
+                h["impulsive"] = h["coincident_channels"] = False
 
 
 # A weak or fading burst doesn't stay over the threshold column after column, but its energy over a whole burst's

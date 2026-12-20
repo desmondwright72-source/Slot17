@@ -11,6 +11,7 @@ import confirmation
 import diagnostics
 import pulse
 import rfhealth
+import standby
 from channelize import channelise
 from detect import detect
 import detect as detect_mod
@@ -434,7 +435,7 @@ def process_window(iq, ring, read_end, w_now, ctx, t_abs_s=0.0):
             finish(h, recordings.get(id(h)))
 
     try:
-        find_pulses(iq, ch, hits, ctx, residual_hz, window_id, t_abs_s)
+        find_pulses(iq, ch, hits, ctx, residual_hz, window_id, t_abs_s, until=began + span * 0.9)
     except Exception as exc:                  # noqa: BLE001 - an extra must never cost a window its matches
         st.telemetry_errors += 1
         st.last_telemetry_error = f'pulse: {type(exc).__name__}: {exc}'[:240]
@@ -536,27 +537,56 @@ def off_channel(h, residual_hz):
             and abs(at - residual_hz) > OFF_CHANNEL_HZ)
 
 
-def find_pulses(iq, ch, hits, ctx, residual_hz, window_id, t_abs_s):
+def find_pulses(iq, ch, hits, ctx, residual_hz, window_id, t_abs_s, until=None):
     """The window's linearisation pulses (pulse.py), each as its own event. Never a match: not counted as one,
-    not alerted on, not used for the frequency correction."""
+    not alerted on, not used for the frequency correction. No candidate is examined after `until`: the window's
+    own time is over then, and a pulse comes again four seconds later."""
     if residual_hz is None or len(hits) >= WHOLE_BAND_CANDIDATES:
         return
     st = ctx.stats
     matched = {h["tetra_channel"] for h in hits if h.get("confirmed")}
     anchor = getattr(st, "capture_start_mono", None)
     utc_start = getattr(ctx, "window_start_utc", ctx.t_start + t_abs_s)
-    for p in pulse.find(iq, ch, ctx.fs, ctx.centre * 1e6, residual_hz, own=getattr(ctx, "own_s", None)):
-        if p["tetra_channel"] in matched:
-            continue
+    tracker = getattr(ctx, "standby", None)
+    if tracker is None:
+        tracker = ctx.standby = standby.Tracker()
+    tracker.forget(t_abs_s)
+    own = getattr(ctx, "own_s", None)
+
+    def report(p):
         st.pulses = getattr(st, "pulses", 0) + 1
+        if p.get("followed"):
+            st.pulses_followed = getattr(st, "pulses_followed", 0) + 1
         stamp = utc_start + p["start_s"]
+        middle = p.get("middle_s", (p["start_s"] + p["stop_s"]) / 2)
+        train = tracker.add(p["tetra_channel"], t_abs_s + middle, p["level_db"], p["tone_hz"], p.get("followed"))
         emit(ctx, {"schema_version": 1, "event_type": "pulse", "window_id": window_id,
-                   "event_id": f"{window_id}-p{p['tetra_channel']}", "tetra_channel": p["tetra_channel"],
+                   "event_id": f"{window_id}-p{p['tetra_channel']}-{round(p['start_s'] * 1e4)}",
+                   "tetra_channel": p["tetra_channel"],
                    "frequency_hz": p["frequency_hz"], "peak_snr_db": p["level_db"], "strength_reliable": True,
                    "width_ms": p["width_ms"], "tone_hz": p["tone_hz"], "purity": p["purity"],
+                   "tone_db": p.get("tone_db"), "followed": bool(p.get("followed")),
+                   **tracker.describe(train, t_abs_s + middle),
                    "utc": dt.datetime.fromtimestamp(stamp, dt.timezone.utc).isoformat(timespec="milliseconds"),
                    "elapsed_s": round(t_abs_s + p["start_s"], 4),
                    "burst_mono": anchor + t_abs_s + p["start_s"] if anchor is not None else None})
+
+    for p in pulse.find(iq, ch, ctx.fs, ctx.centre * 1e6, residual_hz, own=own, until=until):
+        if p["tetra_channel"] not in matched:
+            report(p)
+    # The radios already known: each one's next pulse, where the rhythm puts it, if this window owns that moment.
+    # Looked for on both sides of the line between two windows; the measured middle decides which one reports it.
+    owned = (0.0, len(iq) / ctx.fs) if own is None else (own[0] + pulse.OWN_LATER_S if own[0] > 0 else own[0],
+                                                         own[1] + pulse.OWN_LATER_S)
+    reach = pulse.FOLLOW_TIME_S
+    for train, at in tracker.due(t_abs_s + owned[0] - reach, t_abs_s + owned[1] + reach):
+        if until is not None and time.monotonic() >= until:
+            break
+        if train.channel in matched:
+            continue
+        p = pulse.follow(iq, ch, ctx.fs, ctx.centre * 1e6, train.channel, at - t_abs_s, train.tone_hz, residual_hz)
+        if p is not None and owned[0] <= p["middle_s"] < owned[1]:
+            report(p)
 
 
 def _finish_event(h, recording, ch, floors, ctx, writer, window_id, sample_start, utc_start, t_abs_s):

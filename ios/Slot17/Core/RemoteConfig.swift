@@ -203,6 +203,9 @@ extension SoundKind {
         case .marked:
             return SoundSpec(wave: "sine", peak: 0.5, attackS: 0.005, releaseS: 0.05,
                              notes: [[1175, 0, 0.08], [1568, 0.09, 0.12]])
+        case .standby:
+            // One short, soft pip, below every alert: it may come every 4 seconds.
+            return SoundSpec(wave: "sine", peak: 0.28, attackS: 0.004, releaseS: 0.04, notes: [[880, 0, 0.06]])
         }
     }
 }

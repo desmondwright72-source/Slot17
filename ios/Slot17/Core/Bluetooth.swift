@@ -158,7 +158,7 @@ enum BluetoothFormat {
                 let activity = flags >> 4 < activities.count ? activities[flags >> 4] : nil
                 return ChannelRow(ch: ch, freqMHz: freq, strength: strength, age: age, hits60: hits,
                                   approxTime: flags & 4 != 0, activity: activity, burstID: "bt:" + burst,
-                                  rising: flags & 1 != 0, call: flags & 2 != 0)
+                                  rising: flags & 1 != 0, call: flags & 2 != 0, standby: flags & 8 != 0)
             }
             return .channels(boot: boot, counter: counter, channels: channels)
         case 4:
@@ -458,9 +458,10 @@ struct BluetoothFeed {
             }
             if channelsAt > carStateAt {
                 let channelAge = max(0, now - channelsAt)
-                state.channels = channels.map { row in
+                state.channels = Self.withStandby(channels, from: state.channels, older: channelsAt - carStateAt).map { row in
                     var aged = row
                     aged.age += channelAge
+                    aged.pulseAge = aged.pulseAge.map { $0 + channelAge }
                     return aged
                 }
             } else {
@@ -468,6 +469,7 @@ struct BluetoothFeed {
                 state.channels = state.channels.map { row in
                     var aged = row
                     aged.age += stateAge
+                    aged.pulseAge = aged.pulseAge.map { $0 + stateAge }
                     return aged
                 }
             }
@@ -485,6 +487,25 @@ struct BluetoothFeed {
         }
         state.matches = []
         return state
+    }
+
+    /// The compact channels frame says only whether a channel is on standby (1.11.0); how many idle radios, their
+    /// trend and how long come with the whole state every 2 s, and are kept from it by channel. The newest pulse: on
+    /// a standby row it is the row's own burst; otherwise the whole state's, `older` seconds older than the frame.
+    static func withStandby(_ compact: [ChannelRow], from whole: [ChannelRow], older: Double = 0) -> [ChannelRow] {
+        let known = Dictionary(whole.map { ($0.ch, $0) }, uniquingKeysWith: { first, _ in first })
+        return compact.map { row in
+            var merged = row
+            if let full = known[row.ch] {
+                merged.radios = full.radios
+                merged.trend = full.trend
+                merged.sinceS = full.sinceS
+                merged.pulses60 = full.pulses60
+                merged.pulseAge = full.pulseAge.map { $0 + max(0, older) }
+            }
+            if row.standby == true { merged.pulseAge = row.age }
+            return merged
+        }
     }
 
     /// Control frames for an operation (1.6.0), or nil before any frame came from the car computer.

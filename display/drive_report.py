@@ -24,6 +24,10 @@ MODEM_UP = re.compile(r"modem: link up \(([^)]*)\); round trip to \S+ (\d+) ms \
 RSRP = re.compile(r"RSRP (-?\d+) dBm")
 SUMMARY = re.compile(r"===== summary\.json =====\n(.*?)\n=====", re.S)
 SIGHTING_WINDOW_S = 60.0
+# Both apps keep their newest 1,000 matches (AppModel: alerts). An upload with that many has lost what came before
+# its oldest one: on 19 December 2026 a drive's first half hour, and the report called nine sightings in it
+# "0 sounds, 0 matches" while the car computer had recognised matches of 51 and 58 dB beside two of them.
+APP_KEEPS = 1000
 
 
 def parse_time(text):
@@ -117,6 +121,11 @@ def report(data, car, now=None):
     lines.append("RECOGNISED TETRA (a radio transmitted; not who, not how far)")
     lines.append(f"  {len(alerts)} matches on {len(channels)} channels" +
                  (f"; busiest {', '.join(f'L{c} ({n})' for c, n in sorted(channels.items(), key=lambda x: -x[1])[:4])}" if channels else ""))
+    times = [t for t in (parse_time(a.get("at")) for a in alerts) if t]
+    oldest = min(times) if times and len(alerts) >= APP_KEEPS else None
+    if oldest:
+        lines.append(f"  the phone keeps its newest {APP_KEEPS:,} matches: those before {oldest.strftime('%H:%M:%S')} UTC "
+                     "are not in this upload, and nothing below counts them")
     if strongest:
         lines.append(f"  strongest {strongest['strength']:.1f} dB on L{strongest.get('channel')} at {strongest.get('at')}")
     lines.append("  sounds: " + (", ".join(f"{n} {k}" for k, n in sorted(sounds.items())) if sounds else "none"))
@@ -130,6 +139,11 @@ def report(data, car, now=None):
         lines.append("  none")
     for s in sightings:
         at = parse_time(s.get("seenAt"))
+        if oldest and at and (at - oldest).total_seconds() < SIGHTING_WINDOW_S:
+            lines.append(f"  {s.get('seenAt')} {s.get('label', '?')}: no data, the phone no longer had the matches of that "
+                         "moment (see above); the car computer's own log of the drive has them" +
+                         (f'; note "{str(s.get("note"))[:80]}"' if s.get("note") else ""))
+            continue
         before = [a for a in alerts if a.get("sound") and at and (lambda t: t and 0 <= (at - t).total_seconds() <= SIGHTING_WINDOW_S)(parse_time(a.get("at")))]
         near = [a for a in alerts if at and (lambda t: t and abs((at - t).total_seconds()) <= SIGHTING_WINDOW_S)(parse_time(a.get("at")))]
         top = max((a.get("strength") or 0 for a in near), default=None)

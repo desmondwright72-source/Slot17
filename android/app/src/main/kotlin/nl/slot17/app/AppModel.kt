@@ -57,6 +57,7 @@ import nl.slot17.core.SetupCheck
 import nl.slot17.core.CheckRow
 import nl.slot17.core.SoundKind
 import nl.slot17.core.SoundSynth
+import nl.slot17.core.StandbyTicker
 import nl.slot17.core.StatusBuilder
 import nl.slot17.core.Updates
 import nl.slot17.core.ChannelRow
@@ -217,6 +218,7 @@ class AppModel(private val context: Context) {
     private var carGoneSince: Double? = null
     private var driveUploadDoneThisStop = false
     private var mutedUntil = Double.NEGATIVE_INFINITY
+    private val standbyTicker = StandbyTicker()
     private var lastProbeAt = Double.NEGATIVE_INFINITY
     private var probing = false
     private var lastAuthRetry = Double.NEGATIVE_INFINITY
@@ -258,7 +260,10 @@ class AppModel(private val context: Context) {
 
     init {
         loadPhonePiLogs()
-        audio.onPlayed = { kind, peak -> note("sound played: ${kind.name.lowercase()}, peak ${Fmt.fixed(peak, 1)} dBFS, output ${audio.routeName}") }
+        // A standby pip can come every 4 seconds: the log would hold little else.
+        audio.onPlayed = { kind, peak ->
+            if (kind != SoundKind.STANDBY) note("sound played: ${kind.name.lowercase()}, peak ${Fmt.fixed(peak, 1)} dBFS, output ${audio.routeName}")
+        }
         location.onChange = { locationStatus = location.statusText }
         location.trackEvery = settings.trackEvery
         applyAudioSettings()
@@ -871,17 +876,29 @@ class AppModel(private val context: Context) {
                 // Ages in half seconds: the screen shows whole seconds, and finer steps only redraw.
                 val age = floor((it.age + elapsed) * 2) / 2
                 MeterRow(it.ch, it.freqMHz, it.strength, age, it.hits60, it.approxTime ?: false,
-                    frequent = it.activity == "active" && age < 15, rising = (it.rising ?: false) && age < 20, call = it.call ?: false)
+                    frequent = it.activity == "active" && age < 15, rising = (it.rising ?: false) && age < 20, call = it.call ?: false,
+                    standby = it.standby ?: false, radios = it.radios ?: 0, trend = it.trend, since = it.sinceS,
+                    pulseAge = it.pulseAge?.let { p -> floor((p + elapsed) * 2) / 2 })
             })
         } else if (overBluetooth) {
             rows = Meters.pick((bluetooth.feed.piState(state, now)?.channels ?: emptyList()).map {
                 val age = floor(it.age * 2) / 2
                 MeterRow(it.ch, it.freqMHz, it.strength, age, it.hits60, it.approxTime ?: false,
-                    frequent = it.activity == "active" && age < 15, rising = (it.rising ?: false) && age < 20, call = it.call ?: false)
+                    frequent = it.activity == "active" && age < 15, rising = (it.rising ?: false) && age < 20, call = it.call ?: false,
+                    standby = it.standby ?: false, radios = it.radios ?: 0, trend = it.trend, since = it.sinceS,
+                    pulseAge = it.pulseAge?.let { p -> floor(p * 2) / 2 })
             })
         }
         rows = Meters.holdBeep(rows, alerts.firstOrNull { it.sound == SoundKind.URGENT || it.sound == SoundKind.CHIME },
             System.currentTimeMillis())
+        // Idle radios (1.11.0), only if the operator chose a sound for them. Checked at this step: a pip, not an alert.
+        // Aircraft channels follow the aircraft sound switch, as matches do, and a chime, urgent beep or call tone in
+        // the last second keeps the pip back: it must never blur a sound that means more.
+        val heard = if (settings.aircraftSound) rows else rows.filter { !it.air }
+        val alertJustNow = alerts.take(3).any { it.sound != null && System.currentTimeMillis() - it.atMs < 1000 }
+        if (standbyTicker.step(heard, settings.standbySound, now) && settings.sound && now >= mutedUntil && !alertJustNow) {
+            audio.play(SoundKind.STANDBY)?.let { note("standby pip not played: $it") }
+        }
         moreChannels = max(0, rows.size - 3)
         extraMeters = rows.drop(3).take(6)
         meters = rows.take(3)
@@ -983,11 +1000,16 @@ class AppModel(private val context: Context) {
         val lastSound = alerts.firstOrNull { it.sound == SoundKind.URGENT || it.sound == SoundKind.CHIME }
         val title = when {
             demo -> "Slot17 demo: fake data"
-            top != null && showBars -> "L${top.ch}${if (top.air) " · aircraft" else ""} · ${top.strength?.let { "${Fmt.fixed(it, 1)} dB" } ?: "strength n/a"}" +
-                if (Meters.isStrong(top.strength, settings)) " · ${style.strongBadge}" else ""
+            top != null && showBars -> "L${top.ch}${if (top.air) " · aircraft" else ""}${if (top.standby) " · standby" else ""} · " +
+                (top.strength?.let { "${Fmt.fixed(it, 1)} dB" } ?: "strength n/a") +
+                (if (top.standby && top.trend == "rising") " rising" else "") +
+                if (!top.standby && Meters.isStrong(top.strength, settings)) " · ${style.strongBadge}" else ""
             else -> headline.title
         }
         val parts = mutableListOf<String>()
+        // A radio switched on and not talking: how many, and for how long (L184 · standby · 24.2 dB rising · 2 radios · for 3 min).
+        if (top != null && showBars && top.standby) parts.add(nl.slot17.app.ui.radiosText(top) +
+            (top.since?.let { " · for ${nl.slot17.core.Format.duration(it)}" } ?: ""))
         if (top != null && showBars) parts.add(headline.title)
         if (receiverQuiet) parts.add("Receiver hears nothing")
         if (lastSound != null) parts.add("Last ${if (lastSound.sound == SoundKind.URGENT) "urgent beep" else "chime"}: L${lastSound.channel}" +
@@ -995,7 +1017,7 @@ class AppModel(private val context: Context) {
             nl.slot17.core.Format.ago((System.currentTimeMillis() - lastSound.atMs) / 1000.0))
         if (parts.isEmpty()) parts.add(headline.detail)
         val important = (lastSound != null && lastSound.id != lastAlertIdShown) || receiverQuiet || headline.level == Level.BAD ||
-            Meters.isStrong(top?.strength, settings)
+            (top?.standby == false && Meters.isStrong(top.strength, settings))
         return LiveNotice(title, parts.joinToString(" · "), mutedSeconds > 0, important)
     }
 
@@ -1446,6 +1468,10 @@ class AppModel(private val context: Context) {
                 ChannelRow(154, 383.8625, first, 1.0, 14, false, activity = "active"),
                 ChannelRow(60, 381.5125, if (screenshotValues) 9.8 else 14.2, 9.0, 3, false),
                 ChannelRow(194, 384.8625, 26.0, 4.0, 2, false),   // an aircraft's channel (1.8.0)
+                // Two idle radios (1.11.0): their pulses come every 4.08 s, and they get louder after 10 s.
+                ChannelRow(184, 384.6125, if (screenshotValues) 24.2 else 17 + minOf(9.0, maxOf(0.0, t - 10) * 0.3),
+                    t % 4.08, 1, false, standby = true, radios = 2, trend = if (t > 10 && t < 40) "rising" else "steady",
+                    sinceS = 40 + t, pulses60 = 14),
             ),
             matches = if (screenshotValues) emptyList() else matches, features = emptyList(),
             pi = PiHealth(1240.0, 52.4, 1.8, 96.2, 6120.0, 1236.0, 0.0)))

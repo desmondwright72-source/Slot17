@@ -172,7 +172,8 @@ object BluetoothFormat {
                 val burst = ByteArray(4).also { get(it) }.hex()
                 ChannelRow(ch = ch, freqMHz = freq, strength = strength, age = age, hits60 = hits,
                            approxTime = flags and 4 != 0, activity = ACTIVITIES.getOrNull(flags shr 4),
-                           burstID = "bt:$burst", rising = flags and 1 != 0, call = flags and 2 != 0)
+                           burstID = "bt:$burst", rising = flags and 1 != 0, call = flags and 2 != 0,
+                           standby = flags and 8 != 0)
             })
             4 -> {
                 if (body < 3) throw FrameError("reply length")
@@ -480,10 +481,11 @@ class BluetoothFeed(key: ByteArray? = null) {
             }
             val rows = if (channelsAt > carStateAt) {
                 val channelAge = max(0.0, now - channelsAt)
-                channels.map { it.copy(age = it.age + channelAge) }
+                withStandby(channels, s.channels, channelsAt - carStateAt)
+                    .map { it.copy(age = it.age + channelAge, pulseAge = it.pulseAge?.plus(channelAge)) }
             } else {
                 val stateAge = max(0.0, now - carStateAt)
-                s.channels.map { it.copy(age = it.age + stateAge) }
+                s.channels.map { it.copy(age = it.age + stateAge, pulseAge = it.pulseAge?.plus(stateAge)) }
             }
             return s.copy(snapshotAge = max(0.0, now - newest), detector = det, channels = rows, matches = emptyList())
         }
@@ -491,6 +493,23 @@ class BluetoothFeed(key: ByteArray? = null) {
         val aged = channels.map { it.copy(age = it.age + max(0.0, now - channelsAt)) }
         val start = base ?: PiState(snapshotAge = 0.0, detector = d, channels = emptyList(), matches = emptyList())
         return start.copy(snapshotAge = max(0.0, now - maxOf(statusAt, channelsAt)), detector = d, channels = aged, matches = emptyList())
+    }
+
+    companion object {
+        /**
+         * The compact channels frame says only whether a channel is on standby (1.11.0); how many idle radios, their
+         * trend and how long come with the whole state every 2 s, and are kept from it by channel. The newest pulse: on
+         * a standby row it is the row's own burst; otherwise the whole state's, [older] seconds older than the frame.
+         */
+        fun withStandby(compact: List<ChannelRow>, whole: List<ChannelRow>, older: Double = 0.0): List<ChannelRow> {
+            val known = whole.associateBy { it.ch }
+            return compact.map { row ->
+                val full = known[row.ch]
+                val merged = if (full == null) row else row.copy(radios = full.radios, trend = full.trend,
+                    sinceS = full.sinceS, pulses60 = full.pulses60, pulseAge = full.pulseAge?.plus(max(0.0, older)))
+                if (row.standby == true) merged.copy(pulseAge = row.age) else merged
+            }
+        }
     }
 
     /** A signed control frame for the car computer, or null before any frame came from it. */

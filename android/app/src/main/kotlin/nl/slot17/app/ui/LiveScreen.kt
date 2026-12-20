@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.LocalPolice
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.NorthEast
+import androidx.compose.material.icons.filled.SettingsInputAntenna
+import androidx.compose.material.icons.filled.SouthEast
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.QuestionMark
@@ -152,21 +154,30 @@ fun SegmentMeter(model: AppModel, row: MeterRow?, grey: Boolean, modifier: Modif
     val style = model.style
     val lit = Meters.level(row?.strength, s.urgentLevel)
     val kind = Meters.colour(row?.strength, s)
-    val colour = if (grey) C.grey else C.meter(kind, style)
-    val strong = !grey && Meters.isStrong(row?.strength, s)
+    val standby = !grey && row?.standby == true
+    val colour = if (grey) C.grey else if (standby) C.violet else C.meter(kind, style)
+    // An idle radio makes no sound, so it never gets the urgent outline: its own badge says what it is.
+    val strong = !grey && !standby && Meters.isStrong(row?.strength, s)
     val air = !grey && row?.air == true
     val outline = C.hex(style.strongOutline) ?: Color.White
     val shown by animateFloatAsState(lit.toFloat(), tween(280), label = "segments")
     Column(modifier.alpha((row?.let { Meters.opacity(it.age) } ?: 0.45).toFloat())
         .background(C.panel, RoundedCornerShape(16.dp))
-        .border(if (strong) 3.dp else if (air) 2.dp else 1.dp,
-            if (strong) outline else if (air) C.blue.copy(alpha = 0.85f) else C.line, RoundedCornerShape(16.dp))
+        .border(if (strong) 3.dp else if (air || standby) 2.dp else 1.dp,
+            if (strong) outline else if (air) C.blue.copy(alpha = 0.85f) else if (standby) C.violet.copy(alpha = 0.6f) else C.line,
+            RoundedCornerShape(16.dp))
         .padding(vertical = 10.dp, horizontal = 6.dp)
         .semantics { contentDescription = spoken(row, strong, grey, style.strongBadge, style.frequentText) },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.height(18.dp), contentAlignment = Alignment.Center) {
             if (strong) Text(style.strongBadge, color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black,
                 modifier = Modifier.background(outline, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp))
+            else if (standby) Row(Modifier.background(C.violet, CircleShape).padding(horizontal = 7.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.SettingsInputAntenna, null, tint = Color.Black, modifier = Modifier.size(10.dp))
+                Text("STANDBY", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.Black,
+                    modifier = Modifier.padding(start = 3.dp))
+            }
         }
         Canvas(Modifier.weight(1f).fillMaxWidth(0.8f)) {
             val gap = 4.dp.toPx()
@@ -186,13 +197,15 @@ fun SegmentMeter(model: AppModel, row: MeterRow?, grey: Boolean, modifier: Modif
             Text(row.strength?.let { "${Fmt.fixed(it, 1)} dB" } ?: "strength n/a", color = C.text, fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text("${Fmt.fixed(row.freqMHz, 4)} MHz", color = C.dim, fontSize = 11.sp, maxLines = 1)
-            Text("${if (row.approxTime) "≈ " else ""}${Format.ago(row.age)} · ${row.hits60}×/min", color = C.dim, fontSize = 11.sp,
-                maxLines = 1, textAlign = TextAlign.Center)
+            Text(whenText(row), color = C.dim, fontSize = 11.sp, maxLines = 1, textAlign = TextAlign.Center)
+            // Each idle radio keeps its own 4-second rhythm, so radios on one channel can be counted.
+            if (row.radios > 0 && !grey) Tag(Icons.Filled.SettingsInputAntenna, radiosText(row), C.violet)
             if (air) Text(Aircraft.WORD.uppercase(), color = C.blue, fontSize = 10.sp, fontWeight = FontWeight.Black,
                 letterSpacing = 0.6.sp, maxLines = 1)
             if (row.call && !grey) Tag(Icons.Filled.PhoneInTalk, "In a call")
             else if (row.frequent && !grey) Tag(Icons.Filled.GraphicEq, style.frequentText)
-            if (row.rising && !grey) Tag(Icons.Filled.NorthEast, "Rising")
+            if ((row.rising || (row.standby && row.trend == "rising")) && !grey) Tag(Icons.Filled.NorthEast, "Rising")
+            else if (row.standby && row.trend == "falling" && !grey) Tag(Icons.Filled.SouthEast, "Fading", C.dim)
         } else {
             Text("—", color = C.dim, fontSize = 17.sp)
         }
@@ -203,20 +216,39 @@ private fun spoken(row: MeterRow?, strong: Boolean, grey: Boolean, badge: String
     row ?: return "No channel"
     val parts = mutableListOf("Channel L${row.ch}")
     if (row.air && !grey) parts.add(Aircraft.SPOKEN)
+    if (row.standby && !grey) parts.add("standby: a radio switched on, not talking")
     if (strong) parts.add(badge)
     parts.add(row.strength?.let { "${Fmt.fixed(it, 0)} decibels above the noise" } ?: "strength not available")
     parts.add((if (row.approxTime) "about " else "") + Format.ago(row.age).replace(" s ago", " seconds ago"))
-    parts.add("${row.hits60} a minute")
+    if (row.standby) {
+        if (row.radios > 1) parts.add("${row.radios} radios")
+        row.since?.let { parts.add("for " + Format.duration(it)) }
+    } else {
+        parts.add("${row.hits60} a minute")
+        if (row.radios > 0 && !grey) parts.add("${row.radios} more on standby")
+    }
     if (row.call && !grey) parts.add("in a call") else if (row.frequent && !grey) parts.add(frequent)
-    if (row.rising && !grey) parts.add("rising")
+    if ((row.rising || row.trend == "rising") && !grey) parts.add("rising")
+    if (row.standby && row.trend == "falling" && !grey) parts.add("fading")
     return parts.joinToString(", ")
 }
 
+/** "4 s ago · 14×/min", or for idle radios "4 s ago · for 2 min". */
+fun whenText(row: MeterRow): String {
+    val ago = (if (row.approxTime) "≈ " else "") + Format.ago(row.age)
+    if (!row.standby) return "$ago · ${row.hits60}×/min"
+    return row.since?.let { "$ago · for ${Format.duration(it)}" } ?: ago
+}
+
+/** "2 radios" on a standby channel; "+2 standby" beside a radio in use. */
+fun radiosText(row: MeterRow): String =
+    if (!row.standby) "+${row.radios} standby" else if (row.radios == 1) "1 radio" else "${row.radios} radios"
+
 @Composable
-private fun Tag(icon: ImageVector, text: String) {
+private fun Tag(icon: ImageVector, text: String, tint: Color = C.text) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = C.text, modifier = Modifier.size(12.dp))
-        Text(text, color = C.text, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Icon(icon, null, tint = tint, modifier = Modifier.size(12.dp))
+        Text(text, color = tint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = 3.dp))
     }
 }
@@ -332,8 +364,11 @@ fun MoreChannels(model: AppModel) {
         for (row in model.extraMeters) {
             Row(Modifier.alpha(Meters.opacity(row.age).toFloat()).background(C.panel, CircleShape).border(1.dp, C.line, CircleShape)
                 .padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).background(C.meter(Meters.colour(row.strength, model.settings), model.style), CircleShape))
+                Box(Modifier.size(7.dp).background(if (row.standby) C.violet
+                    else C.meter(Meters.colour(row.strength, model.settings), model.style), CircleShape))
                 if (row.air) Icon(AircraftIcon, null, tint = C.blue, modifier = Modifier.padding(start = 4.dp).size(13.dp))
+                if (row.standby) Icon(Icons.Filled.SettingsInputAntenna, "standby", tint = C.violet,
+                    modifier = Modifier.padding(start = 4.dp).size(13.dp))
                 Text(" L${row.ch}", color = C.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 row.strength?.let { Text(" ${Fmt.fixed(it, 0)} dB", color = C.text, fontSize = 12.sp) }
                 Text(" ${Format.ago(row.age)}", color = C.dim, fontSize = 11.sp)

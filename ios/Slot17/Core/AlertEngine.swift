@@ -23,6 +23,8 @@ struct AlertSettings: Codable, Equatable {
     var quiet = false
     /// Sound for the aircraft channels (1.8.0); off, a helicopter in the air only shows on the meters.
     var aircraftSound = true
+    /// Sound for idle radios (1.11.0): switched on, not talking. Off: they only show, in violet.
+    var standbySound = StandbySound.off
     var quietRed = 28.0
     var quietGap = 30.0
     /// The soft call tone: a call pattern from this strength up to the chime level.
@@ -138,6 +140,7 @@ extension AlertSettings {
         callLevel = try get(.callLevel, d.callLevel); callGap = try get(.callGap, d.callGap)
         callAnyGap = try get(.callAnyGap, d.callAnyGap)
         aircraftSound = try get(.aircraftSound, d.aircraftSound)
+        standbySound = try get(.standbySound, d.standbySound)
     }
 }
 
@@ -153,6 +156,78 @@ enum SoundKind: String, Codable {
     case urgent, chime, call, warning, linkLost
     /// A short blip: the widget's tap was recorded. Not an alert.
     case marked
+    /// A soft pip for an idle radio (1.11.0), when the operator chose one. Not an alert, never logged as one.
+    case standby
+}
+
+/// When idle radios make a sound. They are not radios in use: a beep on every pulse is what users of other
+/// detectors hear all day, so it is a choice here, and Off stays the default.
+enum StandbySound: String, Codable, CaseIterable, Identifiable {
+    case off = "Off"
+    case newRadio = "New radio"
+    case everyPulse = "Every pulse"
+    var id: String { rawValue }
+}
+
+/// Decides, step by step from the meter rows, when an idle radio sounds. Pure, so tests can drive it.
+/// Every pulse: each time a standby channel's newest pulse is newer than before. New radio: a standby channel not
+/// heard for a minute, more radios on a channel than in the last minute, or a channel's radios getting louder.
+struct StandbyTicker {
+    /// What counts as new again after this long.
+    static let newAfter: Double = 60
+    /// Never two pips closer than this: radios on different channels pulse within moments of each other.
+    static let minGap: Double = 0.6
+    /// A channel's idle radios count as there while its newest pulse is at most this old (the Pi's STANDBY_S).
+    static let present: Double = 13
+    /// A pulse counts as new when its age is at most this, and this much below the age seen before.
+    /// Simulated with late pushes (10 minutes, up to 1 s of 4G delay): 1,474 pips for 1,470 pulses, where any
+    /// step down of 0.3 s gave 1,812.
+    static let freshAge: Double = 2.0
+    static let newerBy: Double = 1.0
+
+    private var lastAge: [Int: Double] = [:]
+    private var seenAt: [Int: Double] = [:]
+    private var most: [Int: (radios: Int, at: Double)] = [:]
+    private var lastTrend: [Int: String] = [:]
+    private var risingAt: [Int: Double] = [:]
+    private var pipAt = -Double.infinity
+
+    /// True when a pip should play now. Run it at every step, also with the sound off, so that switching it on
+    /// never sounds for radios already shown.
+    mutating func step(_ rows: [MeterRow], mode: StandbySound, now: Double) -> Bool {
+        var due = false
+        for row in rows {
+            // Every channel with a pulse lately, standby or in use (6 in 10 of the pulses of 19 December came on a
+            // channel with a match in the last 15 s): its newest pulse decides.
+            guard let age = row.pulseAge ?? (row.standby ? row.age : nil), age <= Self.present else { continue }
+            let ch = row.ch
+            // A new pulse brings the age back near zero. A late push makes an age look up to a second younger than
+            // it is, so only a larger step down to a young age counts.
+            let newer = age <= Self.freshAge && (lastAge[ch].map { age <= $0 - Self.newerBy } ?? true)
+            let back = now - (seenAt[ch] ?? -.infinity) > Self.newAfter
+            // The most radios this channel had in the last minute.
+            let recent = most[ch].flatMap { now - $0.at <= Self.newAfter ? $0.radios : nil }
+            let more = recent.map { row.radios > $0 } ?? false
+            if row.radios >= (recent ?? 0) { most[ch] = (row.radios, now) }
+            // Getting louder: when it starts, at most once a minute per channel.
+            var louder = false
+            if row.trend == "rising", lastTrend[ch] != "rising", now - (risingAt[ch] ?? -.infinity) > Self.newAfter {
+                risingAt[ch] = now
+                louder = true
+            }
+            lastTrend[ch] = row.trend
+            switch mode {
+            case .off: break
+            case .everyPulse: due = due || newer
+            case .newRadio: due = due || back || more || louder
+            }
+            lastAge[ch] = age
+            seenAt[ch] = now
+        }
+        guard due, now - pipAt >= Self.minGap else { return false }
+        pipAt = now
+        return true
+    }
 }
 
 /// What happened with one recognised burst, and why.

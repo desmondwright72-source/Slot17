@@ -232,7 +232,11 @@ class Encoder:
         packed = []
         for r in rows:
             activity = r.get("activity")
+            # Bit 8 (1.11.0): only an idle radio's pulses on the channel, no match. An older app reads the activity
+            # from the top four bits and never looked at this one; how many radios and their trend come with the
+            # whole state, every 2 s.
             flags = ((1 if r.get("rising") else 0) | (2 if r.get("call") else 0) | (4 if r.get("approx_time") else 0)
+                     | (8 if r.get("standby") else 0)
                      | ((ACTIVITIES.index(activity) if activity in ACTIVITIES else 0) << 4))
             packed.append(CHANNEL_ROW.pack(
                 _u16(r.get("ch")), _u32(round(float(r.get("freq_mhz") or 0) * 1e4)), _tenths(r.get("strength_db")),
@@ -364,7 +368,7 @@ def decode(frame: bytes, key: bytes) -> dict:
     else:
         out["channels"] = [{"ch": ch, "freq_mhz": freq / 1e4, "strength_db": _from_tenths(s), "age_s": age / 10,
                             "hits_60s": hits, "rising": bool(flags & 1), "call": bool(flags & 2),
-                            "approx_time": bool(flags & 4),
+                            "approx_time": bool(flags & 4), "standby": bool(flags & 8),
                             "activity": ACTIVITIES[flags >> 4] if flags >> 4 < len(ACTIVITIES) else None,
                             "burst": burst.hex()}
                            for ch, freq, s, age, hits, flags, burst in rows]
@@ -504,7 +508,10 @@ def parity_fixture() -> dict:
     channels = [{"ch": 154, "id": matches[0]["id"], "freq_mhz": 383.8625, "strength_db": 55.2, "age_s": 0.1,
                  "hits_60s": 3, "activity": "active", "approx_time": False, "rising": True, "call": False},
                 {"ch": 9, "id": matches[1]["id"], "freq_mhz": 380.2375, "strength_db": None, "age_s": 1.5,
-                 "hits_60s": 1, "activity": None, "approx_time": True, "rising": False, "call": True}]
+                 "hits_60s": 1, "activity": None, "approx_time": True, "rising": False, "call": True},
+                {"ch": 184, "id": "20261122-150122-000000Z_watch_382.5MHz/w812-p184-1834", "freq_mhz": 384.6125,
+                 "strength_db": 21.4, "age_s": 3.2, "hits_60s": 1, "activity": None, "approx_time": False,
+                 "rising": False, "call": False, "standby": True}]
     frames = [("status", enc.status(detector)), ("matches", enc.matches(matches)[0]), ("channels", enc.channels(channels)),
               ("reply", enc.reply(RENAME, True, "Bluetooth name: Car 2"))]
     controls = [{"action": "rename", "name": "Car 2", "boot": enc.boot, "counter": 3,

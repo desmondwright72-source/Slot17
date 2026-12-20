@@ -32,6 +32,22 @@ class FingerprintTests(unittest.TestCase):
             (root / "p0" / "new.json").write_text("{}")
             self.assertNotEqual(second, preflight.fingerprint(root))
 
+    def test_what_this_computer_measured_or_learned_does_not_change_it(self):
+        """Until 1.10.1 the frequency value saved after a drive made the next start run the whole suite."""
+        with tempfile.TemporaryDirectory() as d:
+            root = self.tree(Path(d))
+            first = preflight.fingerprint(root)
+            for name, text in (("calibration.learned.local.json", '{"receivers": {}}'),
+                               ("calibration.local.json", '{"median_ppm": 4.1}'),
+                               ("downlink_channels.local.json", '{"channels": [1]}')):
+                (root / "p0" / name).write_text(text)
+                self.assertEqual(first, preflight.fingerprint(root), name)
+            (root / "p0" / "calibration.learned.local.json").write_text('{"receivers": {"a": 1}}')
+            self.assertEqual(first, preflight.fingerprint(root), "a new learned value")
+            self.assertEqual(preflight.choose_run({"fingerprint": first, "smoke_starts": 0}, preflight.fingerprint(root)), "smoke")
+            (root / "p0" / "calibration.json").write_text('{"median_ppm": 0}')
+            self.assertNotEqual(first, preflight.fingerprint(root), "the shipped file is part of the release")
+
 
 class StartCheckTheDoctorReads(unittest.TestCase):
     """1.9.10: the doctor says why the detector didn't start, from preflight's start-check.json."""

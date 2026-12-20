@@ -86,6 +86,7 @@ final class BluetoothTests: XCTestCase {
             XCTAssertEqual(row.rising, e["rising"] as? Bool)
             XCTAssertEqual(row.call, e["call"] as? Bool)
             XCTAssertEqual(row.approxTime, e["approx_time"] as? Bool)
+            XCTAssertEqual(row.standby, e["standby"] as? Bool)
             XCTAssertEqual(row.activity, e["activity"] as? String)
             XCTAssertEqual(row.burstID, "bt:" + (e["burst"] as? String ?? ""))
         }
@@ -217,7 +218,7 @@ final class BluetoothTests: XCTestCase {
         // Immediate channels and status frames arrive after carState (higher counters, same boot).
         XCTAssertEqual(feed.receive(resign(rawChannels, counter: 9), now: 6), .state)
         let afterChannels = try XCTUnwrap(feed.piState(base: nil, now: 6.5))
-        XCTAssertEqual(afterChannels.channels.map(\.ch), [154, 9], "newer immediate channels must not wait for next 2 s carState")
+        XCTAssertEqual(afterChannels.channels.map(\.ch), [154, 9, 184], "newer immediate channels must not wait for next 2 s carState")
         XCTAssertEqual(afterChannels.channels[0].age, 0.1 + 0.5, accuracy: 1e-9)
         XCTAssertEqual(afterChannels.snapshotAge, 0.5, accuracy: 1e-9)
         XCTAssertEqual(afterChannels.doctor?.items.count, 2, "carState metadata stays intact")
@@ -226,6 +227,23 @@ final class BluetoothTests: XCTestCase {
         XCTAssertTrue(feed.live(7), "newer immediate status updates liveness right away")
         XCTAssertEqual(feed.piState(base: nil, now: 7.2)?.detector.state, "running")
         XCTAssertEqual(feed.piState(base: nil, now: 7.2)?.snapshotAge ?? -1, 0.2, accuracy: 1e-9)
+    }
+
+    func testTheCompactFramesStandbyKeepsTheRadiosFromTheWholeState() {
+        let compact = [ChannelRow(ch: 184, freqMHz: 384.6125, strength: 21.4, age: 0.2, hits60: 1, approxTime: false, standby: true),
+                       ChannelRow(ch: 60, freqMHz: 381.5125, strength: 30, age: 0.1, hits60: 4, approxTime: false, standby: false)]
+        let whole = [ChannelRow(ch: 184, freqMHz: 384.6125, strength: 19, age: 2, hits60: 1, approxTime: false, standby: true,
+                                radios: 2, trend: "rising", sinceS: 75, pulses60: 12, pulseAge: 2),
+                     ChannelRow(ch: 60, freqMHz: 381.5125, strength: 30, age: 1, hits60: 4, approxTime: false, standby: false,
+                                radios: 1, pulseAge: 1.5)]
+        let merged = BluetoothFeed.withStandby(compact, from: whole, older: 0.5)
+        XCTAssertEqual(merged.first?.pulseAge, 0.2, "a standby row's own burst is its newest pulse")
+        XCTAssertEqual(merged.last?.pulseAge, 2.0, "in use: the whole state's, aged to the frame")
+        XCTAssertEqual(merged.first?.radios, 2)
+        XCTAssertEqual(merged.first?.trend, "rising")
+        XCTAssertEqual(merged.first?.sinceS, 75)
+        XCTAssertEqual(merged.first?.strength, 21.4, "the newer frame's level")
+        XCTAssertNil(BluetoothFeed.withStandby(compact, from: []).first?.radios, "a channel the whole state has not seen yet")
     }
 
     func testAFileComesInPiecesAndReads() throws {

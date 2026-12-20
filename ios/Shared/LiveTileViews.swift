@@ -11,6 +11,8 @@ enum LiveTilePalette {
     static let text = Color(red: 0.93, green: 0.95, blue: 0.97)
     static let dim = Color(red: 0.62, green: 0.67, blue: 0.73)
     static let caution = Color(red: 0.961, green: 0.773, blue: 0.259)
+    /// Idle radios (1.11.0): violet, as in the app and on the web page.
+    static let standby = Color(red: 0.714, green: 0.576, blue: 1.0)
 
     static func colour(_ hex: String, _ fallback: Color) -> Color {
         guard hex.count == 7, hex.first == "#", let v = UInt32(hex.dropFirst(), radix: 16) else { return fallback }
@@ -23,6 +25,7 @@ extension LiveTileState {
         index < colours.count ? LiveTilePalette.colour(colours[index], fallback) : fallback
     }
     var toneColour: Color {
+        if standby == true && phase == .signal { return LiveTilePalette.standby }
         switch tone {
         case .none: return LiveTilePalette.dim
         case .weak: return hex(0, .gray)
@@ -72,6 +75,7 @@ extension LiveTileState {
     /// Never a vehicle or a police light: the detector cannot know who transmitted.
     var actionSymbol: String {
         guard phase == .signal else { return phaseSymbol }
+        if standby == true { return "antenna.radiowaves.left.and.right" }
         switch tone {
         case .none, .weak: return "antenna.radiowaves.left.and.right"
         case .silent: return "speaker.slash.fill"
@@ -126,6 +130,23 @@ struct LiveTileBadge: View {
             .padding(.horizontal, small ? 4 : 6)
             .padding(.vertical, small ? 1 : 2)
             .background(Capsule().fill(state.outlineColour))
+    }
+}
+
+/// "STANDBY" in violet: only an idle radio's pulses on the shown channel (1.11.0).
+struct LiveTileStandbyBadge: View {
+    var small = false
+
+    var body: some View {
+        Text("STANDBY")
+            .font(.system(size: small ? 9 : 11, weight: .heavy))
+            .tracking(0.4)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundColor(.black)
+            .padding(.horizontal, small ? 4 : 6)
+            .padding(.vertical, small ? 1 : 2)
+            .background(Capsule().fill(LiveTilePalette.standby))
     }
 }
 
@@ -255,6 +276,7 @@ struct LiveTileLockScreen: View {
                         .contentTransition(.numericText())
                 }
                 if state.tone == .strong && !isStale { LiveTileBadge(state: state) }
+                if state.standby == true && !isStale { LiveTileStandbyBadge() }
                 if let others = state.others, !isStale {
                     Text("+\(others)").font(.system(size: 15, weight: .bold, design: .rounded))
                         .foregroundColor(LiveTilePalette.dim)
@@ -281,6 +303,10 @@ struct LiveTileLockScreen: View {
             HStack(spacing: 5) {
                 Image(systemName: "clock")
                 LiveTileClock(since: heard).frame(width: 44, alignment: .leading)
+                if let radios = state.radios {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                    Text("\(radios) radios")
+                }
                 if state.call == true {
                     Image(systemName: "phone.and.waveform")
                     Text("In a call")
@@ -361,6 +387,7 @@ struct LiveTileSmall: View {
                             .font(.system(size: 20, weight: .bold, design: .rounded))
                             .contentTransition(.numericText())
                         if state.tone == .strong && !isStale { LiveTileBadge(state: state, small: true) }
+                        if state.standby == true && !isStale { LiveTileStandbyBadge(small: true) }
                         if let others = state.others, !isStale {
                             Text("+\(others)").font(.system(size: 12, weight: .bold, design: .rounded))
                                 .foregroundColor(LiveTilePalette.dim)
@@ -371,6 +398,9 @@ struct LiveTileSmall: View {
                         if let strength = state.strength {
                             Text("\(strength) dB").foregroundColor(isStale ? LiveTilePalette.dim : state.toneColour)
                                 .contentTransition(.numericText())
+                        }
+                        if let radios = state.radios, !isStale {
+                            Text("×\(radios)").foregroundColor(LiveTilePalette.standby)
                         }
                         if state.call == true && !isStale {
                             Image(systemName: "phone.and.waveform").foregroundColor(LiveTilePalette.text)

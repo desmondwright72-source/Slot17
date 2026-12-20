@@ -80,7 +80,7 @@ class Channelised:
     """Power per TETRA channel over time, plus the frequency bookkeeping."""
 
     def __init__(self, power, channel_hz, tetra_ch, frame_s, centre_hz, fs,
-                 occupancy_hz=None, cal_ppm=0.0):
+                 occupancy_hz=None, cal_ppm=0.0, fine=None):
         self.power = power              # float32 [n_channels, n_frames]
         self.channel_hz = channel_hz    # true centre frequency of each row
         self.tetra_ch = tetra_ch        # TETRA channel number of each row
@@ -96,6 +96,19 @@ class Channelised:
         # carrier actually sits on this receiver's own uncorrected axis, which is
         # what anything mixing against the raw IQ has to tune to.
         self.cal_ppm = float(cal_ppm)
+        # The fine bins each channel's power was added up from, kept for what is narrower than a channel (pulse.py):
+        # (power [n_frames, all channels, bins], which of those channels each row is), or None.
+        self._fine = fine
+        self.fine_count = 0 if fine is None else int(fine[0].shape[2])
+        self.fine_hz = CHANNEL_HZ / self.fine_count if self.fine_count else None
+
+    def fine_bin(self, k):
+        """Power of fine bin `k` of every channel over time, [n_channels, n_frames]. Bin `fine_count // 2` holds the
+        channel's centre and each is `fine_hz` wide. None when this grid was made without them."""
+        if self._fine is None:
+            return None
+        bins, rows = self._fine
+        return bins[:, rows, k].T
 
     def cal_offset_hz(self, f_hz):
         return float(f_hz) * self.cal_ppm * 1e-6
@@ -202,7 +215,7 @@ def channelise(iq, fs, centre_hz, frame_ms=DEFAULT_FRAME_MS, apply_cal=True,
                        ch_num[keep][order].astype(int),
                        group * n_fft / fs, centre_hz, fs,
                        occupancy_hz=occ[keep][order],
-                       cal_ppm=cal_ppm)
+                       cal_ppm=cal_ppm, fine=(pf, np.flatnonzero(keep)[order]))
 
 
 # The Airspy's own clock puts a steady line at 384.000 MHz (8 x 48 MHz), exactly between channels 159 and 160. Summed

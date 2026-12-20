@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 import zipfile
@@ -69,6 +70,22 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(rows[0]["start"], "2026-11-20T18:40:00+00:00")
         self.assertEqual((rows[0]["minutes"], rows[0]["matches"], rows[0]["dropped_after_start"]), (60.0, 4, 262144))
 
+    def test_a_finished_drive_s_folder_is_read_once_and_a_running_one_again(self):
+        """20 December 2026: every list read every folder whole, 9.5 s for 78 sessions on our Pi."""
+        d = support.CAPTURES / self.session
+        (d / "w00000001.power").write_bytes(b"")
+        (d / "window.iq.json").write_text("{}")
+        self.assertEqual(support.drives()[0]["recordings"], 1)
+        (d / "w00000002.iq").write_bytes(b"\0")                 # the session still runs: the folder was just written
+        self.assertEqual(support.drives()[0]["recordings"], 2)
+        os.utime(d, (START, START))                             # a drive of long ago
+        self.assertEqual(support.recordings(d), 2)
+        real, read = os.scandir, []
+        with unittest.mock.patch.object(support.os, "scandir", side_effect=lambda p: read.append(str(p)) or real(p)):
+            self.assertEqual(support.drives()[0]["recordings"], 2)
+        self.assertNotIn(str(d), read, "the finished drive's folder was read again")
+        self.assertEqual(support.recordings(d / "missing"), 0)
+
     def test_the_quick_check_starts_with_the_report_and_holds_no_events(self):
         manifest, z, files = self.make()
         self.assertEqual(z.namelist()[0], "REPORT.txt")
@@ -101,6 +118,36 @@ class SupportTests(unittest.TestCase):
         settings = json.loads(files["settings.json"])
         self.assertEqual(settings["display_server"], "configured")
         self.assertNotIn("key", json.dumps(settings.get("bluetooth", {})).replace("key_id", ""))
+
+    def test_a_long_line_is_quick_and_redacted_as_before(self):
+        """20 December 2026: a user's package of one long drive seemed never to finish; the secret pattern took 27 ms
+        for each 40 KB line of the drive's events. Lines with a word it needs still go through it."""
+        line = json.dumps({"event_type": "rf_health", "channels": [[i, 12.5 + i % 7, -3.25] for i in range(2000)]})
+        began = time.perf_counter()
+        for _ in range(20):
+            self.assertEqual(support.redact(line), line)
+        self.assertLess(time.perf_counter() - began, 0.5)
+        for text in ('"pushover_token": "abc123"', "Authorization: Bearer xyz", "PASSWORD=hunter2", '"user": "me"',
+                     "pairing code 0123-4567-89AB-CDEF-GHJK-MNPQ-RST", "the key = 99", "nothing here"):
+            full = support.CODE_TEXT.sub("[removed]", support.SECRET_TEXT.sub(
+                lambda m: m.group(1) + m.group(2) + "[removed]", text))
+            self.assertEqual(support.redact(text), full, text)
+
+    def test_a_journal_is_redacted_line_by_line_and_a_value_on_the_next_line_still_goes(self):
+        """A whole drive's journal is one text; one "user" in it sent all of it through the pattern again."""
+        filler = "Dec 19 08:00:00 pi python3[812]: window ok " + "x" * 120 + "\n"
+        journal = filler * 20000 + "sudo: pi : user root; token=abcdef\n" + filler * 20000
+        began = time.perf_counter()
+        out = support.redact(journal)
+        self.assertLess(time.perf_counter() - began, 2.0)
+        self.assertIn("token=[removed]", out)
+        self.assertEqual(len(out.splitlines()), len(journal.splitlines()))
+        for text in ("token\n\n:\nvalue", "Authorization: Bearer\nabc", "secret\n= \n \nhidden", "api_key\n\n=\nvalue 2",
+                     "a\npassword\r\n\r\nhunter2\nb", "pushover_user\u2028zzz"):
+            full = support.CODE_TEXT.sub("[removed]", support.SECRET_TEXT.sub(
+                lambda m: m.group(1) + m.group(2) + "[removed]", text))
+            self.assertEqual(support.redact(text), full, repr(text))
+            self.assertIn("[removed]", full, repr(text))
 
     def test_one_drive_without_candidate_lines_and_with_fewer_channel_tables(self):
         manifest, z, files = self.make(session=self.session)

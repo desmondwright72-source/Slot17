@@ -104,6 +104,7 @@ class BluetoothTest {
             assertEquals(e["rising"]!!.jsonPrimitive.boolean, row.rising)
             assertEquals(e["call"]!!.jsonPrimitive.boolean, row.call)
             assertEquals(e["approx_time"]!!.jsonPrimitive.boolean, row.approxTime)
+            assertEquals(e["standby"]!!.jsonPrimitive.boolean, row.standby)
             assertEquals(e["activity"]?.jsonPrimitive?.contentOrNullSafe(), row.activity)
             assertEquals("bt:" + e["burst"]!!.jsonPrimitive.content, row.burstID)
         }
@@ -271,7 +272,7 @@ class BluetoothTest {
 
         assertEquals(BluetoothFeed.Received.State, feed.receive(resign(rawChannels, 9L), 6.0))
         val afterChannels = assertNotNull(feed.piState(null, 6.5))
-        assertEquals(listOf(154, 9), afterChannels.channels.map { it.ch })
+        assertEquals(listOf(154, 9, 184), afterChannels.channels.map { it.ch })
         assertEquals(0.6, afterChannels.channels[0].age, 1e-9)
         assertEquals(0.5, afterChannels.snapshotAge, 1e-9)
         assertEquals(2, afterChannels.doctor?.items?.size)

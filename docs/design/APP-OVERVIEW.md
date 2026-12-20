@@ -33,6 +33,7 @@ Airspy Mini -> Pi 5 detector -> publisher -> display server (VPS) -> iPhone app 
 ### Live screen and dashboard
 - **Meters:** the strongest channels as 10-segment bars, with channel, dB and age.
 - **Meter colours:** grey-blue is weak, yellow is silent, red is chime level, red with a white outline and STRONG is urgent level. Never green, because green reads as safe.
+- **Standby (1.11.0):** violet, with a STANDBY badge, for a channel whose only signals are the 4-second pulses of radios switched on but not talking: how many radios, for how long, and "rising" when they get louder. Never STRONG and never a bell.
 - **Connection chain:** phone, server, Pi and receiver each show their own state, so a fault can be placed.
 - **Headline:** one line of overall status, such as "Detector running" or "No data from the car".
 - **Sighting buttons:** Police, Ambulance, Fire, Other, and Saw nothing.
@@ -47,6 +48,7 @@ Airspy Mini -> Pi 5 detector -> publisher -> display server (VPS) -> iPhone app 
 | Link warning | No data for 30 s, once per outage |
 | Receiver warning | The receiver input very low for 60 s |
 | Blip | A widget tap was recorded (1.4.0) |
+| Standby tick | Off unless chosen (1.11.0): **New radio** when a channel's idle radios first show, when more show or when they get louder; **Every pulse** on each new pulse. Soft, never over a chime or urgent beep, follows mute and the aircraft switch |
 
 Nothing sounds below the chime level, or if the signal reaches the phone over 10 s late. A near-silent audio loop keeps iOS running the app. The app measures that sound really left its mixer, but cannot know that the car played it. The modes are over the music, music dips, or like a navigation voice.
 
@@ -61,7 +63,7 @@ Nothing sounds below the chime level, or if the signal reaches the phone over 10
 - After a beep it keeps that channel and strength for 10 s, also when a weaker burst follows. The meters in both apps and the web page do the same.
 - Clocks count up on the device by themselves.
 - Is set to say "Not updating" if no update arrives for 130 s. That is a setting, not a promise that CarPlay redraws on time.
-- New beeps, problems, a step up to red or STRONG and sightings are sent immediately; other changes wait up to 15 s, because iOS slows the updates down after about 240 on one drive.
+- New beeps, problems, a step up to red or STRONG, sightings, the first signal after listening and a channel not on the tile in the last minute are sent immediately; other changes wait 20 s and go only when they read differently (another channel or tone, 3 dB or more, or a burst 15 s newer), because iOS slows the updates down after about 240 on one drive (1.11.0).
 - A tiny `R` number counts updates, for comparing a photo with the log.
 - It cannot have buttons: Apple does not allow that on CarPlay.
 
