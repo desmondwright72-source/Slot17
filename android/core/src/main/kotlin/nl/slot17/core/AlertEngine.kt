@@ -1,8 +1,13 @@
 package nl.slot17.core
 
 import kotlin.math.max
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 /** Port of ios/Slot17/Core/AlertEngine.swift. Same defaults, same names, same rules. */
 @Serializable
@@ -115,57 +120,54 @@ data class AlertSettings(
 
 /**
  * When idle radios make a sound. They are not radios in use, and a tick on every pulse can come hundreds of times an
- * hour, so it is a choice here, and Off stays the default.
+ * hour, so it is a choice here, and Off stays the default. From 1.12.0 the car computer decides which pulse earns a pip
+ * (a strong radio newly there); "New radio" and "Every pulse" of 1.11.0 are read as Strong new radio.
  */
-@Serializable
+@Serializable(with = StandbySoundSerializer::class)
 enum class StandbySound(val title: String) {
-    @SerialName("Off") OFF("Off"),
-    @SerialName("New radio") NEW_RADIO("New radio"),
-    @SerialName("Every pulse") EVERY_PULSE("Every pulse"),
+    OFF("Off"),
+    STRONG_NEW("Strong new radio");
+
+    companion object {
+        /** The first car computer software whose pulse_age_s marks only the pulses that earn a pip. */
+        const val SINCE = "1.12.0"
+
+        fun of(value: String): StandbySound = entries.firstOrNull { it.title == value }
+            ?: if (value == "New radio" || value == "Every pulse") STRONG_NEW else OFF
+
+        /** The mode to use with this car computer software: Off for an older one (it marks every pulse) or unknown. */
+        fun effective(chosen: StandbySound, software: String?): StandbySound =
+            if (software.isNullOrEmpty() || Updates.isNewer(SINCE, software)) OFF else chosen
+    }
+}
+
+/** Written as its title; an older app's "New radio" or "Every pulse" reads as Strong new radio. */
+object StandbySoundSerializer : KSerializer<StandbySound> {
+    override val descriptor = PrimitiveSerialDescriptor("StandbySound", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: StandbySound) = encoder.encodeString(value.title)
+    override fun deserialize(decoder: Decoder): StandbySound = StandbySound.of(decoder.decodeString())
 }
 
 /**
  * Decides, step by step from the meter rows, when an idle radio sounds. Port of StandbyTicker in AlertEngine.swift.
- * Every pulse: each time a standby channel's newest pulse is newer than before. New radio: a standby channel not
- * heard for a minute, more radios on a channel than in the last minute, or a channel's radios getting louder.
+ * The car computer marks each channel's last pulse that earns a pip (pulse_age_s): a strong radio newly in the list,
+ * at most once a minute per channel and 12 s apart. A pip when that mark is new.
  */
 class StandbyTicker {
     private val lastAge = mutableMapOf<Int, Double>()
-    private val seenAt = mutableMapOf<Int, Double>()
-    private val most = mutableMapOf<Int, Pair<Int, Double>>()
-    private val lastTrend = mutableMapOf<Int, String?>()
-    private val risingAt = mutableMapOf<Int, Double>()
     private var pipAt = Double.NEGATIVE_INFINITY
 
     /** True when a pip should play now. Run it at every step, also with the sound off. */
     fun step(rows: List<MeterRow>, mode: StandbySound, now: Double): Boolean {
         var due = false
         for (row in rows) {
-            // Every channel with a pulse lately, standby or in use (6 in 10 of the pulses of 19 December came on a
-            // channel with a match in the last 15 s): its newest pulse decides.
-            val age = row.pulseAge ?: (if (row.standby) row.age else null) ?: continue
+            val age = row.pulseAge ?: continue
             if (age > PRESENT) continue
             val ch = row.ch
-            // A new pulse brings the age back near zero. A late push makes an age look up to a second younger than
-            // it is, so only a larger step down to a young age counts.
+            // A late push makes an age look up to a second younger than it is, so only a larger step down counts.
             val newer = age <= FRESH_AGE && (lastAge[ch]?.let { age <= it - NEWER_BY } ?: true)
-            val back = now - (seenAt[ch] ?: Double.NEGATIVE_INFINITY) > NEW_AFTER
-            val recent = most[ch]?.takeIf { now - it.second <= NEW_AFTER }?.first
-            val more = recent?.let { row.radios > it } ?: false
-            if (row.radios >= (recent ?: 0)) most[ch] = row.radios to now
-            var louder = false
-            if (row.trend == "rising" && lastTrend[ch] != "rising" && now - (risingAt[ch] ?: Double.NEGATIVE_INFINITY) > NEW_AFTER) {
-                risingAt[ch] = now
-                louder = true
-            }
-            lastTrend[ch] = row.trend
-            when (mode) {
-                StandbySound.OFF -> {}
-                StandbySound.EVERY_PULSE -> due = due || newer
-                StandbySound.NEW_RADIO -> due = due || back || more || louder
-            }
+            if (mode == StandbySound.STRONG_NEW && newer) due = true
             lastAge[ch] = age
-            seenAt[ch] = now
         }
         if (!due || now - pipAt < MIN_GAP) return false
         pipAt = now
@@ -173,15 +175,13 @@ class StandbyTicker {
     }
 
     companion object {
-        /** What counts as new again after this long. */
-        const val NEW_AFTER = 60.0
-        /** Never two pips closer than this: radios on different channels pulse within moments of each other. */
+        /** Never two pips closer than this. */
         const val MIN_GAP = 0.6
-        /** A channel's idle radios count as there while its newest pulse is at most this old (the Pi's STANDBY_S). */
+        /** A mark older than this is no news (the Pi's STANDBY_S). */
         const val PRESENT = 13.0
-        /** A pulse counts as new when its age is at most this, and this much below the age seen before. */
-        /** Simulated with late pushes (10 min, up to 1 s of 4G delay): 1,474 pips for 1,470 pulses; any 0.3 s step gave 1,812. */
-        const val FRESH_AGE = 2.0
+        /** A mark counts as new when its age is at most this, and this much below the age seen before. Over Bluetooth
+         * the whole state comes every 2 s, so a mark can be up to 2 s old when it arrives. */
+        const val FRESH_AGE = 3.0
         const val NEWER_BY = 1.0
     }
 }

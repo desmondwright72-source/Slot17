@@ -490,8 +490,8 @@ struct BluetoothFeed {
     }
 
     /// The compact channels frame says only whether a channel is on standby (1.11.0); how many idle radios, their
-    /// trend and how long come with the whole state every 2 s, and are kept from it by channel. The newest pulse: on
-    /// a standby row it is the row's own burst; otherwise the whole state's, `older` seconds older than the frame.
+    /// trend and how long come with the whole state every 2 s, and are kept from it by channel. The last pulse that
+    /// earned a pip (1.12.0) comes only with the whole state, `older` seconds older than the frame.
     static func withStandby(_ compact: [ChannelRow], from whole: [ChannelRow], older: Double = 0) -> [ChannelRow] {
         let known = Dictionary(whole.map { ($0.ch, $0) }, uniquingKeysWith: { first, _ in first })
         return compact.map { row in
@@ -503,7 +503,6 @@ struct BluetoothFeed {
                 merged.pulses60 = full.pulses60
                 merged.pulseAge = full.pulseAge.map { $0 + max(0, older) }
             }
-            if row.standby == true { merged.pulseAge = row.age }
             return merged
         }
     }

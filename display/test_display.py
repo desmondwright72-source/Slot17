@@ -401,70 +401,137 @@ class CallAndRisingTests(unittest.TestCase):
         self.assertFalse(pub.rising([10, 30, 17], 17), "not the strongest of the minute")
         self.assertFalse(pub.rising([10, 12, 18], None))
 
+    PULSE = {"event_type": "pulse", "tetra_channel": 60, "frequency_hz": 381.5125e6, "peak_snr_db": 40.0,
+             "strength_reliable": True, "event_id": "w1-p60", "burst_mono": 100.0, "followed": False, "train": 1,
+             "radios": 1, "trend": None}
+    MATCH = {"event_type": "candidate", "confirmed": True, "tetra_channel": 60, "frequency_hz": 381.5125e6,
+             "peak_snr_db": 30.0, "strength_reliable": True, "event_id": "w2-ch60", "burst_mono": 108.1}
+
     def test_a_pulse_moves_the_bar_and_is_never_a_match(self):
         ch = pub.Channels()
-        pulse = {"event_type": "pulse", "tetra_channel": 60, "frequency_hz": 381.5125e6, "peak_snr_db": 40.0,
-                 "strength_reliable": True, "event_id": "w1-p60", "burst_mono": 100.0}
+        pulse = self.PULSE
         self.assertEqual(len(pub.parse_lines(json.dumps(pulse).encode() + b"\n")), 1)
         self.assertIsNone(ch.add(pulse, "s", 100.1))
         row = ch.snapshot(100.2)[0]
-        self.assertEqual((row["ch"], row["strength_db"], row["hits_60s"], row["id"]), (60, 40.0, 1, "s/w1-p60"))
+        self.assertEqual((row["ch"], row["strength_db"], row["hits_60s"], row["id"], row["standby"]),
+                         (60, 40.0, 1, "s/w1-p60", True))
         self.assertIsNone(ch.add(dict(pulse, peak_snr_db=35.0, burst_mono=104.1), "s", 104.2))
-        self.assertEqual(ch.state[60]["seen"], 104.1)                    # every pulse is news (1.11.0)...
-        self.assertEqual(ch.snapshot(104.3)[0]["strength_db"], 40.0)     # ...but the bar holds the loudest of 10 s
+        self.assertEqual(ch.state[60]["sb"]["seen"], 104.1)
+        self.assertEqual(ch.snapshot(104.3)[0]["strength_db"], 40.0)     # the bar holds the loudest of 10 s
         ch.add(dict(pulse, peak_snr_db=45.0, burst_mono=108.2), "s", 108.3)
         self.assertEqual(ch.snapshot(108.4)[0]["strength_db"], 45.0)
-        match = {"event_type": "candidate", "confirmed": True, "tetra_channel": 60, "frequency_hz": 381.5125e6,
-                 "peak_snr_db": 30.0, "strength_reliable": True, "event_id": "w2-ch60", "burst_mono": 108.1}
-        self.assertIsNotNone(ch.add(match, "s", 108.5))
-        self.assertEqual(ch.snapshot(108.6)[0]["id"], "s/w2-ch60")       # a match takes the row back
+        self.assertIsNotNone(ch.add(self.MATCH, "s", 108.5))
+        row = ch.snapshot(108.6)[0]
+        self.assertEqual((row["id"], row["strength_db"], row["standby"]), ("s/w2-ch60", 30.0, False), "a match takes the row")
         for k in range(pub.MAX_CHANNELS + 2):
-            ch.add(dict(pulse, tetra_channel=k + 1, burst_mono=110.0), "s", 110.1)
+            ch.add(dict(pulse, tetra_channel=k + 1, burst_mono=110.0, train=10 + k), "s", 110.1)
         self.assertIn(60, [r["ch"] for r in ch.snapshot(110.2)])          # matches are kept when there are too many
+
+    def test_weak_and_followed_pulses_change_no_screen(self):
+        """1.12.0: under STANDBY_SHOW_DB, or found by the follow look, a pulse makes no row, moves no bar and nudges
+        no screen. On 21 December 1.11.0 showed a violet row for 715 of 718 s; most of its pulses were under 25 dB."""
+        ch = pub.Channels()
+        ch.add(dict(self.PULSE, peak_snr_db=pub.STANDBY_SHOW_DB - 0.1), "s", 100.1)
+        ch.add(dict(self.PULSE, peak_snr_db=38.0, followed=True, burst_mono=104.08), "s", 104.2)
+        self.assertEqual(ch.snapshot(104.3), [])
+        self.assertFalse(ch.take_nudge())
+        ch.add(dict(self.PULSE, peak_snr_db=pub.STANDBY_SHOW_DB, burst_mono=108.16), "s", 108.2)
+        self.assertTrue(ch.take_nudge())
+        self.assertEqual(ch.snapshot(108.3)[0]["strength_db"], 25.0)
+        ch.add(dict(self.PULSE, peak_snr_db=12.0, burst_mono=112.24, radios=2), "s", 112.3)
+        row = ch.snapshot(112.4)[0]
+        self.assertEqual((row["strength_db"], row["id"], row["radios"]), (25.0, "s/w1-p60", 2),
+                         "a weak pulse keeps the shown row's radio count current, nothing else")
+
+    def test_a_standby_row_goes_13_s_after_its_last_pulse(self):
+        ch = pub.Channels()
+        ch.add(self.PULSE, "s", 100.1)
+        self.assertTrue(ch.snapshot(100.0 + pub.STANDBY_S - 0.1)[0]["standby"])
+        self.assertEqual(ch.snapshot(100.0 + pub.STANDBY_S + 0.1), [], "gone, not held for a minute")
+        ch.add(self.MATCH, "s", 108.2)
+        ch.add(dict(self.PULSE, burst_mono=124.0), "s", 124.1)
+        row = ch.snapshot(124.2)[0]
+        self.assertEqual((row["standby"], row["id"]), (True, "s/w1-p60"), "16 s after the match: its idle radio")
+        row = ch.snapshot(124.0 + pub.STANDBY_S + 1)[0]
+        self.assertEqual((row["standby"], row["id"], row["strength_db"], row["radios"]), (False, "s/w2-ch60", 30.0, 0),
+                         "the pulse has gone: the match's own row again, as it was")
+        self.assertEqual(ch.snapshot(108.1 + pub.HOLD_S + 0.1), [])
+
+    def test_a_pulse_never_takes_the_row_of_a_channel_in_use(self):
+        ch = pub.Channels()
+        ch.add(dict(self.MATCH, peak_snr_db=20.0, burst_mono=100.0), "s", 100.1)
+        ch.add(dict(self.PULSE, peak_snr_db=45.0, burst_mono=108.0), "s", 108.1)
+        row = ch.snapshot(108.2)[0]
+        self.assertEqual((row["standby"], row["strength_db"], row["id"]), (False, 20.0, "s/w2-ch60"),
+                         "a louder pulse 8 s after a match leaves the match's row and level alone")
+        row = ch.snapshot(115.5)[0]
+        self.assertEqual((row["standby"], row["strength_db"]), (True, 45.0), "15 s after the match: the idle radio")
 
     def test_standby_radios_their_trend_and_how_long_reach_the_phone(self):
         """1.11.0: p0/standby.py follows each idle radio; its row says how many there are on the channel, whether they
-        are getting louder, since when the channel is in the list and how old the newest pulse is."""
+        are getting louder and since when the channel is in the list."""
         ch = pub.Channels()
-        pulse = {"event_type": "pulse", "tetra_channel": 44, "frequency_hz": 381.1125e6, "peak_snr_db": 20.0,
-                 "strength_reliable": True, "event_id": "w1-p44", "burst_mono": 200.0, "radios": 1, "trend": None}
+        pulse = dict(self.PULSE, tetra_channel=44, frequency_hz=381.1125e6, peak_snr_db=26.0, event_id="w1-p44",
+                     burst_mono=200.0)
         ch.add(pulse, "s", 200.1)
         self.assertTrue(ch.take_nudge())
         self.assertFalse(ch.take_nudge(), "once")
-        for k, db in enumerate((24.0, 28.0, 33.0), start=1):
+        for k, db in enumerate((27.0, 28.0, 30.0), start=1):
             ch.add(dict(pulse, peak_snr_db=db, event_id=f"w{k + 1}-p44", burst_mono=200.0 + 4.08 * k, radios=2,
                         trend="rising" if k == 3 else "steady"), "s", 200.1 + 4.08 * k)
         row = ch.snapshot(212.5)[0]
-        self.assertEqual((row["standby"], row["radios"], row["trend"], row["strength_db"]), (True, 2, "rising", 33.0))
+        self.assertEqual((row["standby"], row["radios"], row["trend"], row["strength_db"]), (True, 2, "rising", 30.0))
         self.assertEqual((row["since_s"], row["pulses_60s"], row["id"]), (12.5, 4, "s/w4-p44"))
-        self.assertAlmostEqual(row["pulse_age_s"], 0.26, places=2)
-        quiet = ch.snapshot(212.24 + pub.STANDBY_S + 0.1)[0]
-        self.assertEqual((quiet["radios"], quiet["trend"]), (0, None), "gone after its pulses stop")
-        self.assertIsNone(ch.add(dict(pulse, trend="nonsense", radios=-3, burst_mono=230.0), "s", 230.1))
-        self.assertEqual((ch.state[44]["trend"], ch.state[44]["radios"]), (None, 1))
-        match = {"event_type": "candidate", "confirmed": True, "tetra_channel": 44, "frequency_hz": 381.1125e6,
-                 "peak_snr_db": 30.0, "strength_reliable": True, "event_id": "w9-ch44", "burst_mono": 231.0}
-        ch.add(match, "s", 231.1)
+        self.assertEqual(ch.snapshot(212.24 + pub.STANDBY_S + 0.1), [], "gone after its pulses stop")
+        ch.add(dict(pulse, trend="nonsense", radios=-3, burst_mono=230.0), "s", 230.1)
+        self.assertEqual((ch.state[44]["sb"]["trend"], ch.state[44]["sb"]["radios"]), (None, 1))
+        ch.add(dict(self.MATCH, tetra_channel=44, frequency_hz=381.1125e6, event_id="w9-ch44", burst_mono=231.0), "s", 231.1)
         row = ch.snapshot(231.2)[0]
-        self.assertEqual((row["standby"], row["radios"], row["since_s"]), (False, 1, 31.2), "a match: in use")
+        self.assertEqual((row["standby"], row["radios"], row["since_s"]), (False, 1, 1.2), "a match: in use")
 
-    def test_a_channel_used_a_while_ago_shows_its_idle_radio_now(self):
-        """Its idle radio's pulses take the row 15 s after the last match, holding the loudest pulse, not the match."""
+    def test_a_pip_only_for_a_strong_radio_newly_there(self):
+        """1.12.0's sound rule, the same on every app: a channel newly in the pip list with a pulse of TICK_LOUD_DB, or
+        TICK_REPEAT_DB after TICK_BEFORE_DB from the same radio within 12.25 s; once a minute per channel, 12 s apart.
+        `pulse_age_s` is the age of the last pulse that earned one; NO_TICK_AGE_S when none did."""
         ch = pub.Channels()
-        match = {"event_type": "candidate", "confirmed": True, "tetra_channel": 44, "frequency_hz": 381.1125e6,
-                 "peak_snr_db": 40.0, "strength_reliable": True, "event_id": "w1-ch44", "burst_mono": 100.0}
-        ch.add(match, "s", 100.1)
-        pulse = {"event_type": "pulse", "tetra_channel": 44, "frequency_hz": 381.1125e6, "peak_snr_db": 18.0,
-                 "strength_reliable": True, "event_id": "w2-p44", "burst_mono": 108.0, "radios": 1, "trend": None}
-        ch.add(pulse, "s", 108.1)
-        row = ch.snapshot(108.2)[0]
-        self.assertEqual((row["standby"], row["strength_db"], row["id"]), (False, 40.0, "s/w1-ch44"), "in use 8 s ago")
-        ch.add(dict(pulse, event_id="w3-p44", burst_mono=116.16, peak_snr_db=16.0), "s", 116.2)
-        row = ch.snapshot(116.3)[0]
-        self.assertEqual((row["standby"], row["strength_db"], row["id"], row["hits_60s"]), (True, 18.0, "s/w3-p44", 1),
-                         "the loudest pulse of the last 10 s, not the match's 40 dB")
-        ch.add(dict(pulse, event_id="w4-p44", burst_mono=120.24, peak_snr_db=12.0), "s", 120.3)
-        self.assertEqual(ch.snapshot(120.4)[0]["strength_db"], 16.0, "the 18 dB pulse is 12 s old now")
+        p = self.PULSE
+
+        def mark(c, now):
+            return next(r["pulse_age_s"] for r in ch.snapshot(now) if r["ch"] == c)
+
+        ch.add(dict(p, peak_snr_db=30.0, burst_mono=100.0), "s", 100.1)
+        self.assertEqual(mark(60, 100.2), pub.NO_TICK_AGE_S, "30 dB alone: shown, no pip")
+        ch.add(dict(p, peak_snr_db=19.0, burst_mono=104.08), "s", 104.1)
+        ch.add(dict(p, peak_snr_db=26.0, burst_mono=108.16), "s", 108.2)
+        self.assertAlmostEqual(mark(60, 108.3), 0.14, places=2, msg="26 dB after 30 dB from the same radio")
+        ch.add(dict(p, peak_snr_db=40.0, burst_mono=112.24), "s", 112.3)
+        self.assertAlmostEqual(mark(60, 112.4), 4.24, places=2, msg="still there: no second pip")
+        ch.add(dict(p, tetra_channel=61, train=2, peak_snr_db=36.0, burst_mono=113.0), "s", 113.1)
+        self.assertEqual(mark(61, 113.2), pub.NO_TICK_AGE_S, "a loud pulse 4.8 s after another channel's pip")
+        ch.add(dict(p, tetra_channel=62, train=3, peak_snr_db=36.0, burst_mono=121.0), "s", 121.1)
+        self.assertAlmostEqual(mark(62, 121.2), 0.2, places=2, msg="12 s after the last pip, on a new channel")
+        ch.add(dict(p, tetra_channel=63, train=4, peak_snr_db=36.0, followed=True, burst_mono=140.0), "s", 140.1)
+        self.assertNotIn(63, [r["ch"] for r in ch.snapshot(140.2)], "a followed pulse never shows or sounds")
+        ch.add(dict(p, peak_snr_db=36.0, burst_mono=150.0), "s", 150.1)
+        self.assertEqual(mark(60, 150.2), pub.NO_TICK_AGE_S, "channel 60 is back, but within a minute of its pip")
+        ch.add(dict(p, peak_snr_db=36.0, burst_mono=190.0), "s", 190.1)
+        self.assertAlmostEqual(mark(60, 190.2), 0.2, places=2, msg="back after 13 s gone and a minute since its pip")
+
+    def test_a_drive_like_21_december_gives_four_pips(self):
+        """Shaped like the first 1.11.0 drive (21 December), whose 244 pulses gave four
+        pips under these rules where "Every pulse" asked for about 150: (channel, train, dB, followed, t)."""
+        pulses = [(60, 1, 30.1, 0, 0.0), (60, 1, 30.1, 0, 4.08), (135, 2, 34.0, 0, 16.3), (135, 2, 34.0, 0, 20.38),
+                  (135, 2, 22.0, 1, 24.46), (119, 3, 22.8, 0, 360.0), (119, 3, 29.3, 0, 364.08), (119, 3, 29.3, 0, 368.16),
+                  (163, 4, 24.2, 0, 380.0), (163, 4, 29.0, 0, 384.08)]
+        ch = pub.Channels()
+        marks = set()
+        for c, train, db, followed, t in sorted(pulses, key=lambda x: x[4]):
+            ch.add(dict(self.PULSE, tetra_channel=c, train=train, peak_snr_db=db, followed=bool(followed), burst_mono=t,
+                        event_id=f"w-{c}-{t}"), "s", t + 0.3)
+            for r in ch.snapshot(t + 0.35):
+                if r["pulse_age_s"] < 1:
+                    marks.add((r["ch"], round(t + 0.35 - r["pulse_age_s"], 2)))
+        self.assertEqual(sorted(marks), [(60, 4.08), (119, 364.08), (135, 20.38), (163, 384.08)])
 
     def test_the_publisher_carries_call_and_rising_to_the_phone(self):
         ch = pub.Channels()
@@ -487,13 +554,18 @@ class CallAndRisingTests(unittest.TestCase):
         self.assertEqual((clean["channels"][0]["rising"], clean["channels"][0]["call"]), (True, False))
         self.assertEqual((clean["matches"][0]["call"], clean["matches"][0]["rising"]), (True, False))
         self.assertNotIn("standby", clean["channels"][0], "an older publisher's rows stay as they were")
-        row = pub.Channels._row({"ch": 1, "id": "a", "freq_mhz": 380.0, "strength_db": 20.0, "seen": 99.0,
-                                 "hits": [], "activity": None, "approx_time": False, "first": 90.0, "pulse_seen": 99.0,
-                                 "radios": 2, "trend": "falling", "pulses": [(99.0, 20.0)]}, 100.0)
+        sb = {"seen": 99.0, "id": "s/p", "approx_time": False, "pulses": [(99.0, 26.0)], "radios": 2,
+              "trend": "falling", "tick": 99.0}
+        row = pub.Channels._row({"ch": 1, "id": None, "freq_mhz": 380.0, "strength_db": None, "seen": None,
+                                 "hits": [], "activity": None, "approx_time": False, "first": 90.0, "sb": sb}, 100.0)
         clean = srv.clean_state(dict(state, channels=[row]))["channels"][0]
         self.assertEqual({k: clean[k] for k in ("standby", "radios", "trend", "pulses_60s", "since_s", "pulse_age_s")},
                          {"standby": True, "radios": 2, "trend": "falling", "pulses_60s": 1, "since_s": 10.0,
                           "pulse_age_s": 1.0})
+        row = pub.Channels._row({"ch": 1, "id": None, "freq_mhz": 380.0, "strength_db": None, "seen": None,
+                                 "hits": [], "activity": None, "approx_time": False, "first": 90.0,
+                                 "sb": dict(sb, tick=None)}, 100.0)
+        self.assertEqual(srv.clean_state(dict(state, channels=[row]))["channels"][0]["pulse_age_s"], pub.NO_TICK_AGE_S)
         with self.assertRaises(ValueError):
             srv.clean_state(dict(state, channels=[dict(row, trend="closer")]))
 

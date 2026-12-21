@@ -72,7 +72,7 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("setting-standby-sound")
-                Text("A radio that is switched on but not talking sends a short pulse every 4 seconds; it shows in violet. New radio: a soft pip when one appears, when there are more on a channel, or when they get louder. Every pulse: a pip with each pulse. Off: they only show.")
+                Text("A radio that is switched on but not talking sends a short pulse every 4 seconds; a strong one shows in violet. Strong new radio: a soft pip when a strong one appears, at most once a minute per channel. Off: they only show. Not police by themselves, and not a distance.")
                     .font(.caption2).foregroundColor(Theme.dim)
             }
             VStack(alignment: .leading, spacing: 4) {

@@ -1042,6 +1042,8 @@ def fake_team_inbox(folder):
     import secrets
 
     class Inbox(BaseHTTPRequestHandler):
+        """The inbox's v2 (1.12): a code first, then the package in pieces with the upload token."""
+
         def log_message(self, *args):
             pass
 
@@ -1053,24 +1055,66 @@ def fake_team_inbox(folder):
             self.end_headers()
             self.wfile.write(data)
 
+        def code(self):
+            from urllib.parse import urlsplit
+            return urlsplit(self.path).path.rstrip("/").rsplit("/", 1)[-1]
+
+        def meta(self, code):
+            f = folder / f"{code}.meta"
+            return json.loads(f.read_text()) if f.exists() else None
+
         def do_POST(self):
-            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            if self.path != "/v1/packages" or self.headers.get("X-Slot17-Consent") != "yes" or not body.startswith(b"PK"):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if self.path != "/v2/packages" or self.headers.get("X-Slot17-Consent") != "yes":
                 return self.answer(400, {"error": "refused"})
             code = "S17-" + "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(6))
-            token = secrets.token_urlsafe(16)
-            (folder / f"{code}.zip").write_bytes(body)
-            (folder / f"{code}.token").write_text(token)
-            self.answer(200, {"code": code, "delete_token": token, "expires_utc": "2026-12-22T20:00:00Z"})
+            meta = {"upload": secrets.token_urlsafe(24), "delete": secrets.token_urlsafe(24), "state": "reserved"}
+            (folder / f"{code}.meta").write_text(json.dumps(meta))
+            self.answer(200, {"code": code, "upload_token": meta["upload"], "delete_token": meta["delete"],
+                              "expires_utc": "2026-12-22T20:00:00Z", "max_bytes": 10 ** 10, "piece_bytes": 8 << 20})
+
+        def do_PUT(self):
+            import hashlib
+            from urllib.parse import parse_qs, urlsplit
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            code, meta = self.code(), self.meta(self.code())
+            if meta is None:
+                return self.answer(404, {"error": "no such package"})
+            if self.headers.get("Authorization") != "Bearer " + meta["upload"]:
+                return self.answer(403, {"error": "wrong token"})
+            q = parse_qs(urlsplit(self.path).query)
+            part = folder / f"{code}.partial"
+            have = part.stat().st_size if part.exists() else 0
+            if int(q["offset"][0]) == have and body:
+                with open(part, "ab") as fh:
+                    fh.write(body)
+                have += len(body)
+            state = "uploading"
+            if have == int(q["total"][0]) and "sha256" in q:
+                data = part.read_bytes()
+                ok = hashlib.sha256(data).hexdigest() == q["sha256"][0] and data.startswith(b"PK")
+                state = "done" if ok else "failed"
+                if ok:
+                    part.replace(folder / f"{code}.zip")
+                else:
+                    part.unlink()
+                meta["state"] = state
+                (folder / f"{code}.meta").write_text(json.dumps(meta))
+            self.answer(200, {"state": state, "size": have})
+
+        def do_GET(self):
+            meta = self.meta(self.code())
+            if meta is None or self.headers.get("Authorization") != "Bearer " + meta["upload"]:
+                return self.answer(404, {"error": "not found"})
+            self.answer(200, {"state": meta["state"]})
 
         def do_DELETE(self):
-            code = self.path.rsplit("/", 1)[-1]
-            token_file = folder / f"{code}.token"
-            if not token_file.exists():
+            code, meta = self.code(), self.meta(self.code())
+            if meta is None:
                 return self.answer(404, {"deleted": False})
-            if self.headers.get("X-Delete-Token") != token_file.read_text():
+            if self.headers.get("X-Delete-Token") != meta["delete"]:
                 return self.answer(403, {"error": "wrong token"})
-            for f in (folder / f"{code}.zip", token_file):
+            for f in folder.glob(f"{code}.*"):
                 f.unlink()
             self.answer(200, {"deleted": True})
 
@@ -1085,7 +1129,10 @@ class SupportPackages(Base):
         self.inbox_dir = tempfile.TemporaryDirectory()
         self.inbox_httpd = fake_team_inbox(Path(self.inbox_dir.name))
         threading.Thread(target=self.inbox_httpd.serve_forever, daemon=True).start()
-        self.saved_inbox, srv.TEAM_INBOX = srv.TEAM_INBOX, f"http://127.0.0.1:{self.inbox_httpd.server_address[1]}/v1/packages"
+        inbox_url = f"http://127.0.0.1:{self.inbox_httpd.server_address[1]}/v2/packages"
+        self.saved_inbox, srv.TEAM_INBOX = srv.TEAM_INBOX, inbox_url
+        self.saved_pub_inbox, pub.TEAM_INBOX = pub.TEAM_INBOX, inbox_url
+        self.saved_team_piece, pub.TEAM_PIECE_BYTES, srv.TEAM_PIECE_BYTES = (pub.TEAM_PIECE_BYTES, srv.TEAM_PIECE_BYTES), 4096, 4096
         self.saved_piece, pub.SUPPORT_PIECE_BYTES = pub.SUPPORT_PIECE_BYTES, 4096      # several pieces per package
         super().setUp()
         self.made = []
@@ -1093,7 +1140,8 @@ class SupportPackages(Base):
 
     def tearDown(self):
         super().tearDown()
-        srv.TEAM_INBOX, pub.SUPPORT_PIECE_BYTES = self.saved_inbox, self.saved_piece
+        srv.TEAM_INBOX, pub.SUPPORT_PIECE_BYTES, pub.TEAM_INBOX = self.saved_inbox, self.saved_piece, self.saved_pub_inbox
+        pub.TEAM_PIECE_BYTES, srv.TEAM_PIECE_BYTES = self.saved_team_piece
         self.inbox_httpd.shutdown()
         self.inbox_httpd.server_close()
         self.inbox_dir.cleanup()
@@ -1172,6 +1220,90 @@ class SupportPackages(Base):
         self.assertNotIn("team_code", self.packages()[1][0])
         self.assertEqual(self.req("POST", "/api/support/delete", json.dumps({"name": name}))[0], 200)
         self.assertEqual(self.packages()[1], [])
+
+    def reserve(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.inbox_httpd.server_address[1], timeout=10)
+        conn.request("POST", "/v2/packages", b"", {"X-Slot17-Consent": "yes", "Content-Length": "0"})
+        answer = json.loads(conn.getresponse().read())
+        conn.close()
+        return answer
+
+    def test_straight_to_the_team_through_the_server(self):
+        """1.12: the app reserved a code; the Pi sends the package to the team's inbox itself, not to this server."""
+        team = self.reserve()
+        state = self.ask(choice="quick", team={"code": team["code"], "token": team["upload_token"]})
+        self.assertEqual((state["state"], state["detail"]), ("done", team["code"]), state)
+        self.assertTrue((Path(self.inbox_dir.name) / f"{team['code']}.zip").read_bytes().startswith(b"PK"))
+        self.assertEqual(self.packages()[1], [])                   # nothing kept on this server
+
+    def test_straight_to_the_team_without_any_server(self):
+        """Over Bluetooth, with no display server set up at all."""
+        team = self.reserve()
+        acks = []
+        holder = type("Pub", (), {"support": self.pub.support, "ack": lambda s, *a: acks.append(a)})()
+        op = {"id": ID_B, "kind": "support", "choice": "quick", "team": {"code": team["code"], "token": team["upload_token"]}}
+        thread = pub.run_support(op, holder, {})
+        thread.join(20)
+        self.assertEqual(acks, [(ID_B, "done", team["code"])])
+        self.assertTrue((Path(self.inbox_dir.name) / f"{team['code']}.zip").exists())
+        self.assertIsNone(self.pub.support.state)
+
+    def test_a_wrong_team_code_is_refused_on_both_routes(self):
+        for bad in ({"code": "S17-00000O", "token": "x" * 32}, {"code": "S17-AAAAAA", "token": "short"}, "S17-AAAAAA"):
+            self.assertEqual(self.op(kind="support", id=ID_A, choice="quick", team=bad)[0], 400, bad)
+        acks = []
+        holder = type("Pub", (), {"support": self.pub.support, "ack": lambda s, *a: acks.append(a)})()
+        self.assertIsNone(pub.run_support({"id": ID_B, "kind": "support", "choice": "quick", "team": {"code": "x"}}, holder, {}))
+        self.assertEqual(acks[0][1], "failed")
+        self.assertIsNone(pub.run_support({"id": ID_A, "kind": "support", "choice": "quick"}, holder, {}))  # no server, no team
+        self.assertIn("No display server", acks[1][2])
+
+    def test_without_internet_it_gives_up_and_says_why(self):
+        class Down:
+            def __init__(self, *a, **kw):
+                pass
+
+            def request(self, *a, **kw):
+                raise OSError("Network is unreachable")
+
+            def close(self):
+                pass
+        job = pub.SupportJob(run=self.make, opener=Down)
+        path = Path(self.dir) / "p.zip"
+        path.write_bytes(b"PK" + b"x" * 10000)
+        t = [0.0]
+
+        def sleep(s):
+            t[0] += s
+        with self.assertRaises(OSError) as caught:
+            job._upload_team(path, {"code": "S17-AAAAAA", "token": "x" * 32}, sleep=sleep, clock=lambda: t[0])
+        self.assertIn("internet", str(caught.exception))
+        self.assertGreater(t[0], pub.TEAM_GIVE_UP_S)
+
+    def test_no_room_on_the_card_is_said_before_making_it(self):
+        rows = [{"session": "s1", "events_mb": 300.0, "recordings": 400}]
+        saved = pub.support_module
+        pub.support_module = lambda: type("S", (), {"drives": staticmethod(lambda: rows)})
+        try:
+            op = {"choice": "everything", "session": "s1", "recordings": True}
+            self.assertIn("about 3.3 GB", pub.room_problem(op, free=4 * 1024 ** 3))
+            self.assertIsNone(pub.room_problem(op, free=8 * 1024 ** 3))
+            self.assertIsNone(pub.room_problem(dict(op, recordings=False), free=3 * 1024 ** 3))
+            self.assertIsNone(pub.room_problem({"choice": "quick"}, free=0))
+        finally:
+            pub.support_module = saved
+
+    def test_a_package_bigger_than_ten_gigabytes_is_not_sent(self):
+        path = Path(self.dir) / "big.zip"
+        path.write_bytes(b"PK" + b"x" * 2000)
+        saved, pub.TEAM_MAX_BYTES = pub.TEAM_MAX_BYTES, 1000      # the limit, scaled down: no 10 GB file in a test
+        try:
+            with self.assertRaises(OSError) as caught:
+                pub.SupportJob(run=self.make)._upload_team(path, {"code": "S17-AAAAAA", "token": "x" * 32})
+        finally:
+            pub.TEAM_MAX_BYTES = saved
+        self.assertIn("over 0 GB", str(caught.exception))
+        self.assertEqual(saved, 10 * 1000 ** 3)
 
     def test_only_the_viewer_and_the_car_computer(self):
         self.assertEqual(self.packages(cookie=False)[0], 401)

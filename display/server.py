@@ -33,7 +33,7 @@ import time
 import zipfile
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 import urllib.error
 import urllib.request
 
@@ -745,6 +745,12 @@ def clean_op(wanted):
         if choice not in ("quick", "drive", "everything"):
             raise ValueError
         payload = {"choice": choice, "phone_log": wanted.get("phone_log") is True, "places": wanted.get("places") is True}
+        team = wanted.get("team")
+        if team is not None:              # 1.12: the Pi sends it straight to the Slot17 team's inbox, under this code
+            if not (isinstance(team, dict) and TEAM_CODE.match(str(team.get("code", "")))
+                    and re.fullmatch(r"[A-Za-z0-9_-]{16,64}", str(team.get("token", "")))):
+                raise ValueError
+            payload["team"] = {"code": team["code"], "token": team["token"]}
         if choice != "quick":
             if not isinstance(wanted.get("session"), str) or not SESSION.match(wanted["session"]):
                 raise ValueError
@@ -837,8 +843,9 @@ PACKAGE_KEEP = 3
 PACKAGE_KEEP_BYTES = 150 * 1024 * 1024
 PACKAGE_PARTIAL_S = 3600.0               # an upload that stopped is removed after this
 PHONE_FILES_S = 3600.0                   # the phone's own log and drive data, if uploaded within this
-TEAM_INBOX = os.environ.get("SLOT17_TEAM_INBOX", "https://support.slot17.cloud/v1/packages")
-TEAM_MAX_BYTES = 50 * 1024 * 1024
+TEAM_INBOX = os.environ.get("SLOT17_TEAM_INBOX", "https://support.slot17.cloud/v2/packages")
+TEAM_MAX_BYTES = PACKAGE_MAX_BYTES       # all this server keeps; the inbox takes up to 10 GB in pieces (1.12)
+TEAM_PIECE_BYTES = 8 * 1024 * 1024
 TEAM_TIMEOUT_S = 120.0
 TEAM_CODE = re.compile(r"^S17-[A-Z2-9]{6}$")
 
@@ -974,7 +981,7 @@ class Packages:
         cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         conn = cls(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), timeout=TEAM_TIMEOUT_S)
         try:
-            conn.request(method, parts.path, body, headers or {})
+            conn.request(method, parts.path + (f"?{parts.query}" if parts.query else ""), body, headers or {})
             resp = conn.getresponse()
             data = resp.read(64 * 1024)
             if resp.status != 200:
@@ -994,11 +1001,36 @@ class Packages:
         meta = self._meta(name)
         if meta.get("team_code"):
             return {"code": meta["team_code"], "expires": meta.get("team_expires")}
-        with open(f, "rb") as fh:
-            answer = self._team("POST", self.inbox, fh, {"Content-Type": "application/zip", "Content-Length": str(size),
-                                                         "X-Slot17-Consent": "yes"})
-        if not TEAM_CODE.match(str(answer.get("code", ""))) or not isinstance(answer.get("delete_token"), str):
+        # 1.12: a code first, then the package in pieces (the inbox's v2; Cloudflare passes at most 100 MB a request).
+        answer = self._team("POST", self.inbox, b"", {"Content-Length": "0", "X-Slot17-Consent": "yes"})
+        if not TEAM_CODE.match(str(answer.get("code", ""))) or not isinstance(answer.get("delete_token"), str) \
+                or not isinstance(answer.get("upload_token"), str):
             raise OSError("the Slot17 team's inbox gave no code")
+        digest = hashlib.sha256()
+        with open(f, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(block)
+        url, auth = f"{self.inbox.rstrip('/')}/{answer['code']}", {"Authorization": "Bearer " + answer["upload_token"]}
+        offset, state = 0, None
+        with open(f, "rb") as fh:
+            for _ in range(2 * (size // TEAM_PIECE_BYTES + 2)):        # each piece at most twice
+                fh.seek(offset)
+                piece = fh.read(TEAM_PIECE_BYTES)
+                last = offset + len(piece) >= size
+                query = urlencode({"offset": offset, "total": size, **({"sha256": digest.hexdigest()} if last else {})})
+                got = self._team("PUT", f"{url}?{query}", piece, dict(auth, **{"Content-Length": str(len(piece)),
+                                                                              "Content-Type": "application/zip"}))
+                state, offset = got.get("state"), int(got.get("size", 0))
+                if state in ("checking", "done", "failed"):
+                    break
+        for _ in range(60):                                       # the inbox checks it: seconds for this size
+            if state != "checking":
+                break
+            time.sleep(1)
+            state = self._team("GET", url, None, auth).get("state")
+        if state != "done":
+            self._team("DELETE", url, None, {"X-Delete-Token": answer["delete_token"], "Content-Length": "0"})
+            raise OSError("the Slot17 team's inbox could not keep it")
         with self.lock:
             meta = self._meta(name) or {"name": name}
             meta.update(team_code=answer["code"], team_token=answer["delete_token"][:64],

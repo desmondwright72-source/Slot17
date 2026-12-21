@@ -719,11 +719,12 @@ class BrowserTests(unittest.TestCase):
         self.feed("air3", 3, 178, 40.0, "air3/g")                          # a ground channel still chimes
         self.wait(page, self.TONE_COUNT, 2)
 
-    def standby_push(self, session, seq, pulse_age, cid, ch=184):
-        row = channel(ch, 22.0, pulse_age, cid)
+    def standby_push(self, session, seq, pulse_age, cid, ch=184, software="1.12.0"):
+        """A standby row; `pulse_age` is the car computer's mark of the last pulse that earned a pip (1.12.0)."""
+        row = channel(ch, 28.0, 0.3, cid)
         row.update(standby=True, radios=1, trend="steady", since_s=30.0, pulses_60s=8, pulse_age_s=pulse_age)
         self.push({"v": 2, "seq": seq, "session": session, "detector": {"state": "running", "windows": seq},
-                   "channels": [row], "matches": []})
+                   "channels": [row], "matches": [], "software": software})
 
     PIPS = "window.__freqs.filter(f => f === 880).length"
 
@@ -735,21 +736,34 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(page.evaluate(self.TONE_COUNT), 0)
         self.assertEqual(page.evaluate("document.querySelector('#standbyChoice [aria-checked=true]').dataset.v"), "Off")
 
-    def test_every_pulse_ticks_softly_once_per_pulse_and_never_chimes(self):
+    def test_a_strong_new_radio_ticks_softly_once_per_mark_and_never_chimes(self):
+        """1.11.0's "Every pulse" saved in the browser now means Strong new radio: a pip only for the pulses the car
+        computer marks, never for the others (999: none)."""
         page = self.urgent_page("sb2", init="localStorage.setItem('s17cfg', JSON.stringify({standbySound: 'Every pulse'}));")
-        self.standby_push("sb2", 2, 0.3, "sb2/p1")
+        self.standby_push("sb2", 2, 999.0, "sb2/p0")            # a standby row without a pip-worthy pulse
+        time.sleep(0.8)
+        self.assertEqual(page.evaluate(self.PIPS), 0)
+        self.standby_push("sb2", 3, 0.3, "sb2/p1")
         self.wait(page, self.PIPS, 1)
         time.sleep(0.6)
-        self.standby_push("sb2", 3, 0.9, "sb2/p1")              # the same pulse in a later update: no second tick
+        self.standby_push("sb2", 4, 0.9, "sb2/p1")              # the same mark in a later update: no second tick
         time.sleep(1.2)
         self.assertEqual(page.evaluate(self.PIPS), 1)
-        self.standby_push("sb2", 4, 0.2, "sb2/p2")              # the next pulse
+        self.standby_push("sb2", 5, 0.2, "sb2/p2")              # the next mark
         self.wait(page, self.PIPS, 2)
         self.assertEqual(page.evaluate("window.__freqs.filter(f => f !== 880).length"), 0, "never a chime")
+        self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('s17cfg')).standbySound"), "Strong new radio")
+
+    def test_an_older_car_computer_marks_every_pulse_so_no_tick(self):
+        page = self.urgent_page("sb5", init="localStorage.setItem('s17cfg', JSON.stringify({standbySound: 'Strong new radio'}));")
+        self.standby_push("sb5", 2, 0.3, "sb5/p1", software="1.11.0")
+        self.wait(page, "document.querySelectorAll('.meter.standby').length", 1)
+        time.sleep(0.8)
+        self.assertEqual(page.evaluate(self.PIPS), 0)
 
     def test_no_standby_tick_on_an_aircraft_channel_when_aircraft_sound_is_off(self):
         page = self.urgent_page("sb4", init="localStorage.setItem('s17cfg', "
-                                "JSON.stringify({standbySound: 'Every pulse', aircraft: false}));")
+                                "JSON.stringify({standbySound: 'Strong new radio', aircraft: false}));")
         self.standby_push("sb4", 2, 0.3, "sb4/p1", ch=195)
         self.wait(page, "document.querySelectorAll('.meter.standby').length", 1)
         time.sleep(0.8)
@@ -758,10 +772,10 @@ class BrowserTests(unittest.TestCase):
     def test_the_standby_choice_is_kept_and_plays_its_tick(self):
         page = self.urgent_page("sb3")
         page.evaluate("document.getElementById('sheet').hidden = false")
-        page.click("#standbyChoice [data-v='New radio']")
+        page.click("#standbyChoice [data-v='Strong new radio']")
         self.wait(page, self.PIPS, 1)
-        self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('s17cfg')).standbySound"), "New radio")
-        self.assertIn("first show", page.evaluate("document.getElementById('standbyHint').textContent"))
+        self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('s17cfg')).standbySound"), "Strong new radio")
+        self.assertIn("first shows", page.evaluate("document.getElementById('standbyHint').textContent"))
 
     def test_a_stopped_detector_never_plays_the_urgent_beep(self):
         page = self.urgent_page("u9")

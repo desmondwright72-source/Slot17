@@ -237,7 +237,7 @@ final class BluetoothTests: XCTestCase {
                      ChannelRow(ch: 60, freqMHz: 381.5125, strength: 30, age: 1, hits60: 4, approxTime: false, standby: false,
                                 radios: 1, pulseAge: 1.5)]
         let merged = BluetoothFeed.withStandby(compact, from: whole, older: 0.5)
-        XCTAssertEqual(merged.first?.pulseAge, 0.2, "a standby row's own burst is its newest pulse")
+        XCTAssertEqual(merged.first?.pulseAge, 2.5, "only the whole state's mark, aged to the frame (1.12.0)")
         XCTAssertEqual(merged.last?.pulseAge, 2.0, "in use: the whole state's, aged to the frame")
         XCTAssertEqual(merged.first?.radios, 2)
         XCTAssertEqual(merged.first?.trend, "rising")

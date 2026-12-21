@@ -6,7 +6,9 @@ app, or with one command on the Pi.
 
 ## From the app (1.5.0)
 
-On the **Pi** screen, card **Support package**:
+On the **Pi** screen, card **Support package**. Since 1.12 a package can go **straight to the Slot17 team**, with or
+without a server of your own and over Bluetooth too (see [Straight to the team](#straight-to-the-team-112) below);
+with a server you choose **Slot17 team** or **My server**. The steps for your own server:
 
 1. Choose **Quick**, **One drive** or **Everything** (see the choices below). For a drive, pick it from the list:
    the Pi sends its newest drives with their real start times. You can keep only part of it, in
@@ -20,11 +22,30 @@ On the **Pi** screen, card **Support package**:
    - **Share**: the phone's share sheet, to save it or send it with any app.
    - **Send to team**: to the Slot17 team, after you agree. You get a code such as `S17-7K3Q9X` to tell them in
      the Discord. It goes to the team's inbox at support.slot17.cloud, which nobody can read from the internet,
-     takes at most 50 MB and deletes it after 30 days. **Take back** deletes it there sooner.
+     and deletes it after 30 days. **Take back** deletes it there sooner. A server older than 1.12 sends at most
+     50 MB this way; a newer one sends anything it keeps (up to 120 MB).
    - **Delete**: from your server, and from the team's inbox too if you sent it.
 
 On the web page, **Logs**, then **Support packages**, lists them with a **Download** link. It needs Pi software 1.5.0 and
 the app 1.8.0 (iPhone) or 1.10.0 (Android). Signed updates bring it to the Pi by themselves.
+
+## Straight to the team (1.12)
+
+For everyone, also without a server: choose what to include as above, keep **Slot17 team**, and tap **Create and send
+to the team**. After you agree:
+
+1. The phone asks the team's inbox at support.slot17.cloud for a code such as `S17-7K3Q9X`, and sends its own log
+   there (and the drive data with places, only when you switched that on). This needs internet on the phone.
+2. It hands the code to the Pi, over Bluetooth or through your server. The Pi makes the package and sends it itself,
+   **up to 10 GB**, in pieces of 8 MB over its own internet (Wi-Fi, a hotspot or a 4G stick). After a dropped
+   connection it goes on where it stopped; an hour without any piece getting through, and it gives up and says so.
+3. The inbox checks that the whole package arrived and is a real support package. The card's list **Sent to the
+   Slot17 team** shows each code and how far it is ("Arriving: 2.50 GB of 7.00 GB"), also when you are out of the
+   Pi's reach. Tell us the code in the Discord. **Take back** deletes it from the inbox at once; otherwise it goes after
+   30 days.
+
+A package of a whole drive with its recordings can be gigabytes: make it at home on Wi-Fi, after the drive. The Pi
+first checks there is room on its card for it, and keeps 2 GB free for the detector.
 
 ## On the Pi
 

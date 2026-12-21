@@ -498,16 +498,15 @@ class BluetoothFeed(key: ByteArray? = null) {
     companion object {
         /**
          * The compact channels frame says only whether a channel is on standby (1.11.0); how many idle radios, their
-         * trend and how long come with the whole state every 2 s, and are kept from it by channel. The newest pulse: on
-         * a standby row it is the row's own burst; otherwise the whole state's, [older] seconds older than the frame.
+         * trend and how long come with the whole state every 2 s, and are kept from it by channel. The last pulse that
+         * earned a pip (1.12.0) comes only with the whole state, [older] seconds older than the frame.
          */
         fun withStandby(compact: List<ChannelRow>, whole: List<ChannelRow>, older: Double = 0.0): List<ChannelRow> {
             val known = whole.associateBy { it.ch }
             return compact.map { row ->
                 val full = known[row.ch]
-                val merged = if (full == null) row else row.copy(radios = full.radios, trend = full.trend,
+                if (full == null) row else row.copy(radios = full.radios, trend = full.trend,
                     sinceS = full.sinceS, pulses60 = full.pulses60, pulseAge = full.pulseAge?.plus(max(0.0, older)))
-                if (row.standby == true) merged.copy(pulseAge = row.age) else merged
             }
         }
     }

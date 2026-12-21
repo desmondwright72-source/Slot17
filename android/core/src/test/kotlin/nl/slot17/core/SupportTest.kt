@@ -30,6 +30,27 @@ class SupportTest {
     }
 
     @Test
+    fun straightToTheTeam() {
+        val r = ProtocolJson.decodeFromString(TeamReservation.serializer(), """{"code":"S17-7K3Q9X","upload_token":"u-token-1234567890123",
+            "delete_token":"d-token-1234567890123","expires_utc":"2027-01-20T10:00:00Z","max_bytes":10000000000,"piece_bytes":8388608}""")
+        var t = TeamTicket.of(r, 1_797_840_000.0, "everything", false)
+        assertEquals("Waiting for the car computer to send it", SupportWords.ticket(t))
+        t = t.apply(TeamStatus("uploading", 2_500_000_000, 7_000_000_000))
+        assertEquals("Arriving: 2.50 GB of 7.00 GB (35 %)", SupportWords.ticket(t))
+        assertTrue(!t.finished)
+        t = t.apply(TeamStatus("done", 7_000_000_000, 7_000_000_000))
+        assertEquals("With the Slot17 team, 7.00 GB. Deleted on 20 Jan", SupportWords.ticket(t, ZoneId.of("Europe/Amsterdam")))
+        assertTrue(t.finished)
+        assertTrue(!t.expired(1_797_840_000.0))
+        assertTrue(t.expired(1_801_000_000.0))
+        assertEquals(t, ProtocolJson.decodeFromString(TeamTicket.serializer(), ProtocolJson.encodeToString(TeamTicket.serializer(), t)))
+        assertEquals("Sending to the Slot17 team 8.4 MB of 3.00 GB…",
+            SupportWords.progress(SupportProgress("uploading", 8_388_608, 3_000_000_000, "team", "S17-7K3Q9X")))
+        assertEquals("The Slot17 team's inbox is checking it…", SupportWords.progress(SupportProgress("checking", to = "team")))
+        assertEquals(10_000_000_000L, SupportWords.TEAM_MAX_BYTES)
+    }
+
+    @Test
     fun theWindow() {
         assertNull(SupportWords.window(" ", "").getOrThrow())
         assertEquals(listOf(30, 50), SupportWords.window("30", "50").getOrThrow())

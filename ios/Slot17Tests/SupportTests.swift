@@ -29,6 +29,31 @@ final class SupportTests: XCTestCase {
         XCTAssertFalse(p.withPlaces)
     }
 
+    func testStraightToTheTeam() throws {
+        let json = """
+        {"code":"S17-7K3Q9X","upload_token":"u-token-1234567890123","delete_token":"d-token-1234567890123",
+         "expires_utc":"2027-01-20T10:00:00Z","max_bytes":10000000000,"piece_bytes":8388608}
+        """
+        let r = try JSONDecoder().decode(TeamReservation.self, from: Data(json.utf8))
+        var t = TeamTicket(r, at: Date(timeIntervalSince1970: 1_797_840_000), choice: "everything", places: false)
+        XCTAssertEqual(SupportWords.ticket(t), "Waiting for the car computer to send it")
+        t.apply(TeamStatus(state: "uploading", size: 2_500_000_000, total: 7_000_000_000, problem: nil))
+        XCTAssertEqual(SupportWords.ticket(t), "Arriving: 2.50 GB of 7.00 GB (35 %)")
+        XCTAssertFalse(t.finished)
+        t.apply(TeamStatus(state: "done", size: 7_000_000_000, total: 7_000_000_000, problem: nil))
+        XCTAssertEqual(SupportWords.ticket(t, zone: TimeZone(identifier: "Europe/Amsterdam")!),
+                       "With the Slot17 team, 7.00 GB. Deleted on 20 Jan")
+        XCTAssertTrue(t.finished)
+        XCTAssertFalse(t.expired(now: Date(timeIntervalSince1970: 1_797_840_000)))
+        XCTAssertTrue(t.expired(now: Date(timeIntervalSince1970: 1_801_000_000)))
+        let saved = try JSONDecoder().decode(TeamTicket.self, from: JSONEncoder().encode(t))
+        XCTAssertEqual(saved, t)
+        let progress = SupportProgress(state: "uploading", sent: 8_388_608, total: 3_000_000_000, to: "team", code: "S17-7K3Q9X")
+        XCTAssertEqual(SupportWords.progress(progress), "Sending to the Slot17 team 8.4 MB of 3.00 GB…")
+        XCTAssertEqual(SupportWords.progress(SupportProgress(state: "checking", to: "team")), "The Slot17 team's inbox is checking it…")
+        XCTAssertEqual(SupportWords.teamMaxBytes, 10_000_000_000)
+    }
+
     func testTheWindow() {
         XCTAssertEqual(SupportWords.window(" ", ""), .success(nil))
         XCTAssertEqual(SupportWords.window("30", "50"), .success([30, 50]))

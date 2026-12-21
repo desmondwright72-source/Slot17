@@ -570,8 +570,7 @@
             <div class="opt"><div><b>Sound for radios on standby</b><span id="standbyHint"></span></div></div>
             <div class="choice" role="radiogroup" aria-label="Sound for radios on standby" id="standbyChoice">
               <button role="radio" data-v="Off" aria-checked="true">Off</button>
-              <button role="radio" data-v="New radio" aria-checked="false">New radio</button>
-              <button role="radio" data-v="Every pulse" aria-checked="false">Every pulse</button>
+              <button role="radio" data-v="Strong new radio" aria-checked="false">Strong new radio</button>
             </div>
             <div class="btns"><button id="testBtn">Test chime</button><button id="testUrgentBtn">Test urgent beep</button></div>
             <div class="hint" id="wakeHint"></div></div>
@@ -699,6 +698,11 @@
     set(c) { try { localStorage.setItem("s17cfg", JSON.stringify(c)); } catch (_) {} }
   };
   let cfg = store.get();
+  // 1.12.0: "New radio" and "Every pulse" became one choice, a pip for a strong radio newly there.
+  if (cfg.standbySound !== "Off" && cfg.standbySound !== "Strong new radio") {
+    cfg.standbySound = ["New radio", "Every pulse"].includes(cfg.standbySound) ? "Strong new radio" : "Off";
+    store.set(cfg);
+  }
   /* The server's levels (app-config.json, the same the apps take), except a level set by hand in this browser.
      Until 1.7.2 the page kept its own 22 dB while the apps chimed from the server's 35. Its own levels are now the
      ones app-config.json ships with, for the car computer's own screen, which has no server settings to read.
@@ -796,34 +800,26 @@
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
     o.connect(g).connect(output()); o.start(t); o.stop(t + 0.08);
   }
-  /* The apps' StandbyTicker: a radio switched on and not talking sounds only if the operator asks for it. Every pulse:
-     each new pulse of a channel with idle radios, at most one tick per 0.6 s. New radio: a channel whose idle radios
-     were not heard for a minute, more of them than in the last minute, or getting louder (once a minute). Every
-     channel with a pulse in the last 13 s counts, standby or in use; its newest pulse's age decides, and a late
-     update makes an age look up to a second younger, so only a step of a second down to 2 s or less is a new pulse.
-     On the 19 December drive: Every pulse 224 an hour, New radio 41 an hour. Never logged as a match, never a chime. */
-  const standbyTick = { lastAge: {}, seenAt: {}, most: {}, lastTrend: {}, risingAt: {}, at: -Infinity };
+  /* The apps' StandbyTicker: a radio switched on and not talking sounds only if the operator asks for it. From 1.12.0
+     the car computer marks each channel's last pulse that earns a pip (pulse_age_s): a strong radio newly in the list,
+     at most once a minute per channel and 12 s apart (4 pips on a 12-minute city drive where "Every pulse" asked for
+     about 150). A pip when the mark is new; a late update makes an age look up to a second younger, so only a step of
+     a second down to 3 s or less counts. An older car computer marks every pulse: no pip for it. Never a chime. */
+  const standbyTick = { lastAge: {}, at: -Infinity };
   function stepStandby(rows) {
-    const mode = cfg.standbySound || "Off", now = performance.now() / 1000;
+    const software = msg?.state?.software;
+    const mode = software && !newerVersion("1.12.0", software) ? cfg.standbySound || "Off" : "Off";
+    const now = performance.now() / 1000;
     let due = false;
     for (const r of rows) {
       if (cfg.aircraft === false && isAir(r.ch)) continue;       // as for matches
-      const pa = Number.isFinite(r.pulse_age_s) ? r.pulse_age_s + elapsed(msg) : r.standby ? r.age : null;
-      if (pa == null || pa > 13) continue;
+      if (!Number.isFinite(r.pulse_age_s)) continue;
+      const pa = r.pulse_age_s + elapsed(msg);
+      if (pa > 13) continue;
       const ch = r.ch, age = Math.floor(pa * 2) / 2, k = standbyTick;
-      const newer = age <= 2 && (k.lastAge[ch] == null || age <= k.lastAge[ch] - 1);
-      const back = now - (k.seenAt[ch] ?? -Infinity) > 60;
-      const recent = k.most[ch] && now - k.most[ch].at <= 60 ? k.most[ch].n : null;
-      const radios = r.radios || 0, more = recent != null && radios > recent;
-      if (radios >= (recent ?? 0)) k.most[ch] = { n: radios, at: now };
-      let louder = false;
-      if (r.trend === "rising" && k.lastTrend[ch] !== "rising" && now - (k.risingAt[ch] ?? -Infinity) > 60) {
-        k.risingAt[ch] = now; louder = true;
-      }
-      k.lastTrend[ch] = r.trend;
-      if (mode === "Every pulse" && newer) due = true;
-      if (mode === "New radio" && (back || more || louder)) due = true;
-      k.lastAge[ch] = age; k.seenAt[ch] = now;
+      const newer = age <= 3 && (k.lastAge[ch] == null || age <= k.lastAge[ch] - 1);
+      if (mode === "Strong new radio" && newer) due = true;
+      k.lastAge[ch] = age;
     }
     // A chime, urgent beep or call tone in the last second keeps the tick back.
     if (!due || now - standbyTick.at < 0.6 || !soundAllowed() || audioProblem() || performance.now() - lastAnyBeep < 1000) return;
@@ -1705,11 +1701,9 @@
       : "Helicopters in the air still show on the meters with their mark, without a sound.";
     const sbMode = cfg.standbySound || "Off";
     for (const b of $("standbyChoice").querySelectorAll("button")) b.setAttribute("aria-checked", b.dataset.v === sbMode ? "true" : "false");
-    $("standbyHint").textContent = sbMode === "Every pulse"
-      ? "A soft tick on each pulse of a radio switched on and not talking, about every 4 s per radio. About 220 an hour on a motorway drive."
-      : sbMode === "New radio"
-      ? "A soft tick when a channel's idle radios first show, when more show, or when they get louder. About 40 an hour on a motorway drive."
-      : "Radios switched on and not talking show in violet without a sound. They are not police by themselves, and not a distance.";
+    $("standbyHint").textContent = sbMode === "Strong new radio"
+      ? "A soft tick when a strong radio switched on and not talking first shows, at most once a minute per channel. Not police by themselves, and not a distance."
+      : "Strong radios switched on and not talking show in violet without a sound. They are not police by themselves, and not a distance.";
     $("repeatHint").textContent = cfg.repeat
       ? "Chime only when a channel matched twice within a minute. Fewer chimes; a vehicle that transmits once stays silent."
       : "Every new red match can chime. Turn on for fewer chimes, at the cost of missing single bursts.";

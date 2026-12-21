@@ -33,6 +33,7 @@ from pathlib import Path
 import queue
 import re
 import secrets
+import shutil
 import signal
 import socket
 import stat
@@ -73,7 +74,7 @@ READ_CAP = 4 << 20
 TIMEOUT_S = 2.5
 # Linux socket options without a name in Python's socket module.
 TCP_THIN_LINEAR_TIMEOUTS, TCP_RTO_MAX_MS = 16, 44
-FEATURES = ["mark", "poweroff", "logs", "notify", "doctor", "bluetooth", "support"]
+FEATURES = ["mark", "poweroff", "logs", "notify", "doctor", "bluetooth", "support", "support_team"]
 MARK_LABELS = {"police", "ambulance", "fire", "unknown", "noise", "antenna-change"}
 MAX_ACKS = 32                 # in one push: the server's limit
 MAX_ACKS_WAITING = 256        # held until sent
@@ -198,12 +199,26 @@ class Tail:
 RISE_DB = 6.0
 RISE_MIN_MATCHES = 3
 MATCH_RULES = ("standard", "weak", "coherent")   # p0/phy.py's recognition rules
-PULSE_EVERY_S = 10.0    # a row with matches takes an idle radio's pulse at most this often, unless one is louder;
-PULSE_LOUDER_DB = 3.0   # a standby row holds its loudest pulse of the last PULSE_EVERY_S
+PULSE_EVERY_S = 10.0    # a standby row holds its loudest pulse of the last PULSE_EVERY_S
 IN_USE_S = 15.0         # a channel counts as in use this long after its last match; after that its idle radios' pulses
-                        # take the row, as on a channel without matches (under the minute-long rule 436 of the 1,156
-                        # pulses of 19 December left their channel's row as it was; 327 do now)
-STANDBY_S = 13.0        # a standby radio counts as there this long after its last pulse (p0/standby.py's FORGET_S)
+                        # take the row, as on a channel without matches
+STANDBY_S = 13.0        # a standby row stays this long after its last pulse (p0/standby.py's FORGET_S), then goes
+# Which idle-radio pulses reach the screens and the speaker (1.12.0). On the first 1.11.0 drive (21 December, 12 min in
+# a city) every pulse moved a bar and a violet row stood in the top three for 715 of 718 s; "Every pulse" asked for
+# about 150 pips, many in pairs 1.006 s apart (two CLCH places 71 slots apart). The pulses are real radios, but most
+# were weak ones far down the street or kilometres off: since 1.10.2 the finder hears about ten times more of them.
+# Replayed on that drive and the 19 December one:
+STANDBY_SHOW_DB = 25.0  # a pulse shows a standby row from this level, and only one the ordinary search found: a pulse
+                        # found by the follow look keeps its radio's train going but never shows or sounds (5 rows on
+                        # 21 December instead of 69)
+TICK_LOUD_DB = 35.0     # a standby pip for a channel newly in the list with one pulse this loud,
+TICK_REPEAT_DB = 25.0   # or this loud after a pulse of at least
+TICK_BEFORE_DB = 20.0   # this from the same radio (p0's train) in the last
+TICK_BEFORE_S = 12.25   # three cycles of 4.08 s;
+TICK_CHANNEL_S = 60.0   # at most one per channel a minute
+TICK_GAP_S = 12.0       # and none within this of another (4 pips on 21 December, 37 an hour on 19 December)
+NO_TICK_AGE_S = 999.0   # `pulse_age_s` of a row with no pip-worthy pulse: older than any app's STANDBY_S, so no app
+                        # sounds for it (an app before 1.12.0 would read a missing one as "the row's own age")
 TRENDS = ("rising", "steady", "falling")
 CALL_HOLD_S = 10.0     # a channel shows "in a call" this long after its last call-pattern match
 
@@ -216,10 +231,16 @@ def rising(strengths, newest):
 
 
 class Channels:
-    """Recent confirmed matches per TETRA channel, aged on the Pi's monotonic clock."""
+    """Recent confirmed matches per TETRA channel, aged on the Pi's monotonic clock, and the idle radios' pulses
+    that are strong enough to show (1.12.0: `sb` in a row, apart from the match's own fields)."""
 
     def __init__(self):
         self.state = {}
+        self.nudged = False
+        self.trains = {}            # (channel, train): its ordinary pulses of the last TICK_BEFORE_S, (seen, dB)
+        self.tick_live = {}         # channel: until when its pip-worthy pulses count as one appearance
+        self.last_tick = {}         # channel: its last pip
+        self.last_tick_any = -1e30
 
     def add(self, event, session, now_mono):
         ch = event.get("tetra_channel")
@@ -239,9 +260,7 @@ class Channels:
                  "rule": rule if rule in MATCH_RULES else None}
         row = self.state.get(ch)
         if event.get("event_type") == "pulse":
-            radios = event.get("radios")
-            self._pulse(row, match, {"radios": radios if isinstance(radios, int) and radios >= 0 else 1,
-                                     "trend": event.get("trend") if event.get("trend") in TRENDS else None})
+            self._pulse(row, match, event)
             return None
         history = row["strengths"] if row else deque()
         while history and seen - history[0][0] > HOLD_S:
@@ -252,84 +271,129 @@ class Channels:
         last_call = row["last_call"] if row else None
         if match["call"]:
             last_call = seen
-        if row is None or row.get("pulse") or seen >= row["seen"]:
-            hits = row["hits"] if row else deque()
-            keep = {k: row[k] for k in ("first", "pulses", "pulse_seen", "radios", "trend") if k in row} if row else {}
-            row = dict(match, hits=hits, **keep)
+        if row is None or row["seen"] is None or seen >= row["seen"]:
+            keep = {k: row[k] for k in ("hits", "first", "sb") if k in row} if row else {}
+            row = dict(match, **keep)
+            row.setdefault("hits", deque())
             row.setdefault("first", seen)
+            row.setdefault("sb", None)
             self.state[ch] = row
         row["hits"].append(seen)
         row["strengths"], row["last_call"] = history, last_call
         return match
 
-    def _pulse(self, row, pulse, radio):
-        """An idle radio's pulse (p0/pulse.py) is never a match: no phone chimes for it, and it doesn't count as
-        one of the minute's. It keeps the channel's standby radios up to date (how many, getting louder or not,
-        since when), and on a channel without a match in the last IN_USE_S it moves the bar: every pulse, holding
-        the loudest pulse of the last PULSE_EVERY_S so the bar doesn't jump with each one. On a channel in use only a
-        clearly louder one, or the first after PULSE_EVERY_S, takes the row. Every pulse nudges the screens."""
-        if pulse["strength_db"] is None:
+    def _tick_due(self, ch, train, seen, db):
+        """True when this ordinary pulse earns a standby pip: a channel newly in the pip list with a pulse of
+        TICK_LOUD_DB, or TICK_REPEAT_DB after TICK_BEFORE_DB from the same radio, once a minute per channel and
+        TICK_GAP_S apart. Every ordinary pulse is remembered for the "after", weak ones too."""
+        before = self.trains.setdefault((ch, train), deque())
+        while before and seen - before[0][0] > TICK_BEFORE_S:
+            before.popleft()
+        prior = max((d for _, d in before), default=None)
+        before.append((seen, db))
+        if len(self.trains) > 256:              # forget radios not heard for a while
+            self.trains = {k: v for k, v in self.trains.items() if v and seen - v[-1][0] <= TICK_BEFORE_S}
+        due = db >= TICK_LOUD_DB or (db >= TICK_REPEAT_DB and prior is not None and prior >= TICK_BEFORE_DB)
+        if not due:
+            return False
+        appears = self.tick_live.get(ch, -1e30) < seen
+        self.tick_live[ch] = seen + STANDBY_S
+        if not appears or seen - self.last_tick.get(ch, -1e30) < TICK_CHANNEL_S or seen - self.last_tick_any < TICK_GAP_S:
+            return False
+        self.last_tick[ch] = self.last_tick_any = seen
+        return True
+
+    def _pulse(self, row, pulse, event):
+        """An idle radio's pulse (p0/pulse.py) is never a match: it doesn't count as one of the minute's. From 1.12.0
+        only an ordinary pulse of STANDBY_SHOW_DB or more shows: it keeps the channel's standby row for STANDBY_S, on
+        a channel without a match in the last IN_USE_S, holding the loudest of the last PULSE_EVERY_S. On a channel in
+        use it never takes the row from the match. Weaker and followed pulses change nothing on any screen."""
+        db, seen, ch = pulse["strength_db"], pulse["seen"], pulse["ch"]
+        if db is None:
+            return
+        radios = event.get("radios")
+        radios = radios if isinstance(radios, int) and radios >= 0 else 1
+        trend = event.get("trend") if event.get("trend") in TRENDS else None
+        ordinary = event.get("followed") is not True
+        tick = ordinary and self._tick_due(ch, event.get("train"), seen, db)
+        sb = row.get("sb") if row else None
+        if not (ordinary and db >= STANDBY_SHOW_DB):
+            if sb is not None and sb["seen"] is not None and seen >= sb["seen"]:
+                sb.update(radios=radios, trend=trend)   # the shown row's count stays current
             return
         self.nudged = True
-        seen = pulse["seen"]
         if row is None:
-            row = self.state[pulse["ch"]] = dict(pulse, hits=deque(), strengths=deque(), last_call=None, pulse=True,
-                                                 rising=False, first=seen, pulses=deque())
-        pulses = row.setdefault("pulses", deque())
-        if seen >= row.get("pulse_seen", -1e30):
-            row.update(pulse_seen=seen, radios=radio["radios"], trend=radio["trend"])
-        pulses.append((seen, pulse["strength_db"]))
-        while pulses and seen - pulses[0][0] > HOLD_S:
-            pulses.popleft()
-        if row["hits"] and seen - row["hits"][-1] <= IN_USE_S:
-            louder = row["strength_db"] is None or pulse["strength_db"] >= row["strength_db"] + PULSE_LOUDER_DB
-            if seen < row["seen"] or not (louder or seen - row["seen"] >= PULSE_EVERY_S):
-                return
-            row.update({k: pulse[k] for k in ("id", "seen", "strength_db", "approx_time")}, pulse=True, rising=False)
-            return
-        if seen < row["seen"]:
-            return
-        held = max(db for t, db in pulses if seen - t <= PULSE_EVERY_S)
-        row.update({k: pulse[k] for k in ("id", "seen", "approx_time")}, strength_db=held, pulse=True, rising=False)
+            row = self.state[ch] = {"ch": ch, "id": None, "seen": None, "strength_db": None,
+                                    "freq_mhz": pulse["freq_mhz"], "activity": None, "approx_time": False,
+                                    "delay_s": 0.0, "call": False, "rule": None, "rising": False, "hits": deque(),
+                                    "strengths": deque(), "last_call": None, "first": seen, "sb": None}
+        if sb is None:
+            sb = row["sb"] = {"seen": None, "id": None, "approx_time": False, "pulses": deque(), "radios": 0,
+                              "trend": None, "tick": None}
+        sb["pulses"].append((seen, db))
+        while sb["pulses"] and seen - sb["pulses"][0][0] > HOLD_S:
+            sb["pulses"].popleft()
+        if sb["seen"] is None or seen >= sb["seen"]:
+            sb.update(seen=seen, id=pulse["id"], approx_time=pulse["approx_time"], radios=radios, trend=trend)
+        if tick:
+            sb["tick"] = seen
 
     def take_nudge(self):
-        """True once after any pulse: the screens should hear of it now, not at the next keepalive."""
-        nudged, self.nudged = getattr(self, "nudged", False), False
+        """True once after a pulse that shows: the screens should hear of it now, not at the next keepalive."""
+        nudged, self.nudged = self.nudged, False
         return nudged
+
+    @staticmethod
+    def _view(r, now_mono):
+        """(standby, present): whether the row shows its idle radio now, and whether one showed in STANDBY_S."""
+        sb = r.get("sb")
+        present = sb is not None and sb["seen"] is not None and now_mono - sb["seen"] <= STANDBY_S
+        hits = r["hits"]
+        in_use = bool(hits) and now_mono - hits[-1] <= IN_USE_S
+        return present and not in_use and (r["seen"] is None or sb["seen"] >= r["seen"]), present
 
     def snapshot(self, now_mono):
         for ch in list(self.state):
             row = self.state[ch]
             while row["hits"] and now_mono - row["hits"][0] > HOLD_S:
                 row["hits"].popleft()
-            if now_mono - row["seen"] > HOLD_S:
+            if not row["hits"] and not self._view(row, now_mono)[1]:
                 del self.state[ch]
+
+        def shown_at(r):
+            return r["sb"]["seen"] if self._view(r, now_mono)[0] else r["seen"]
+
         # Channels with a match in the last minute come before those with only pulses when there are too many.
-        rows = sorted(self.state.values(), key=lambda r: (not r["hits"], -r["seen"]))[:MAX_CHANNELS]
-        rows.sort(key=lambda r: -r["seen"])
+        rows = sorted(self.state.values(), key=lambda r: (not r["hits"], -shown_at(r)))[:MAX_CHANNELS]
+        rows.sort(key=lambda r: -shown_at(r))
         return [self._row(r, now_mono) for r in rows]
 
     @staticmethod
     def _row(r, now_mono):
-        """One row as every screen reads it. From 1.11.0 also: `standby` (the newest is an idle radio's pulse, and no
-        match in the last IN_USE_S), `radios` (standby radios on the channel now), `trend` (theirs: rising, steady, falling),
-        `since_s` (how long the channel has been in the list) and `pulse_age_s` (the newest pulse, for a tick)."""
-        pulse_seen = r.get("pulse_seen")
-        present = pulse_seen is not None and now_mono - pulse_seen <= STANDBY_S
-        pulses = [t for t, _ in r.get("pulses") or () if now_mono - t <= HOLD_S]
-        # Standby: the newest thing on the channel is an idle radio's pulse, and no match in the last IN_USE_S.
-        hits = r["hits"]
-        standby = (pulse_seen is not None and pulse_seen >= r["seen"]
-                   and not (hits and now_mono - hits[-1] <= IN_USE_S))
-        return {"ch": r["ch"], "id": r["id"], "freq_mhz": r["freq_mhz"],
-                "strength_db": r["strength_db"], "age_s": round(max(0.0, now_mono - r["seen"]), 2),
-                "hits_60s": max(1, len(r["hits"])), "activity": r["activity"],
-                "approx_time": r["approx_time"], "rising": bool(r.get("rising")),
+        """One row as every screen reads it. From 1.11.0 also: `standby` (the row shows an idle radio's pulse, and no
+        match in the last IN_USE_S), `radios` (standby radios on the channel now), `trend` (theirs: rising, steady,
+        falling), `since_s` (how long the channel has been in the list) and `pulse_age_s`. From 1.12.0 a standby row
+        shows only pulses of STANDBY_SHOW_DB and goes STANDBY_S after the last, and `pulse_age_s` is the age of the
+        channel's last pulse that earned a pip (NO_TICK_AGE_S if none): an app sounds when it is new."""
+        standby, present = Channels._view(r, now_mono)
+        sb = r.get("sb") or {}
+        if standby:
+            held = max(db for t, db in sb["pulses"] if sb["seen"] - t <= PULSE_EVERY_S)
+            shown = {"id": sb["id"], "strength_db": held, "seen": sb["seen"], "approx_time": sb["approx_time"],
+                     "activity": None}
+        else:
+            shown = {k: r[k] for k in ("id", "strength_db", "seen", "approx_time", "activity")}
+        pulses = [t for t, _ in sb.get("pulses") or () if now_mono - t <= HOLD_S]
+        tick = sb.get("tick")
+        return {"ch": r["ch"], "id": shown["id"], "freq_mhz": r["freq_mhz"],
+                "strength_db": shown["strength_db"], "age_s": round(max(0.0, now_mono - shown["seen"]), 2),
+                "hits_60s": max(1, len(r["hits"])), "activity": shown["activity"],
+                "approx_time": shown["approx_time"], "rising": bool(r.get("rising")) and not standby,
                 "call": r.get("last_call") is not None and now_mono - r["last_call"] <= CALL_HOLD_S,
-                "standby": standby, "radios": int(r.get("radios") or 0) if present else 0,
-                "trend": r.get("trend") if present else None, "pulses_60s": len(pulses),
-                "since_s": round(max(0.0, now_mono - r.get("first", r["seen"])), 1),
-                "pulse_age_s": round(max(0.0, now_mono - pulse_seen), 2) if pulse_seen is not None else None}
+                "standby": standby, "radios": int(sb.get("radios") or 0) if present else 0,
+                "trend": sb.get("trend") if present else None, "pulses_60s": len(pulses),
+                "since_s": round(max(0.0, now_mono - r.get("first", shown["seen"])), 1),
+                "pulse_age_s": round(max(0.0, now_mono - tick), 2) if tick is not None else NO_TICK_AGE_S}
 
 
 def quiet_limit(hb):
@@ -1316,6 +1380,48 @@ SUPPORT_RETRIES = 5
 DRIVES_EVERY_S = 300.0             # the app's list of drives to choose a package from
 DRIVES_SHOWN = 12
 SUPPORT_CHOICES = ("quick", "drive", "everything")
+# 1.12: straight to the Slot17 team's inbox (hosting/support_inbox.py), no display server needed. The address is fixed
+# here, never taken from the app's request, so a request can't send the Pi's logs anywhere else.
+TEAM_INBOX = os.environ.get("SLOT17_TEAM_INBOX_V2", "https://support.slot17.cloud/v2/packages")
+TEAM_MAX_BYTES = 10 * 1000 ** 3     # the inbox's own limit
+TEAM_PIECE_BYTES = 8 * 1024 * 1024  # under the inbox's 16 MB; Cloudflare passes at most 100 MB a request
+TEAM_TIMEOUT_S = 120.0
+TEAM_GIVE_UP_S = 3600.0             # an hour without a piece getting through: no internet, said so in the app
+TEAM_CHECK_S = 900.0                # the inbox checks the whole package when it has it
+TEAM_CODE = re.compile(r"^S17-[A-Z2-9]{6}$")
+TEAM_TOKEN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+ROOM_SPARE_BYTES = 2 * 1024 ** 3    # what the card keeps free besides a package: the detector records on it
+RECORDING_BYTES = 7_536_000         # one whole-band recording (support.py adds them as they are)
+
+
+def team_of(op):
+    """The inbox code and upload token the app reserved for this package, or None for a package to the server.
+    Raises ValueError for one that is there but not right."""
+    team = op.get("team")
+    if team is None:
+        return None
+    if not (isinstance(team, dict) and TEAM_CODE.match(str(team.get("code", "")))
+            and TEAM_TOKEN.match(str(team.get("token", "")))):
+        raise ValueError("team")
+    return {"code": team["code"], "token": team["token"]}
+
+
+def room_problem(op, folder=None, free=None):
+    """Why the card has no room to make this package, or None. Its size is guessed from the drive's events and
+    recordings before it is made: a package of a long drive with its recordings can be gigabytes."""
+    if op.get("choice") != "everything":
+        return None
+    support = support_module()
+    row = next((r for r in (support.drives() if support else []) if r["session"] == op.get("session")), None)
+    if row is None:
+        return None
+    need = int(row.get("events_mb", 0) * 1e6) + (row.get("recordings", 0) * RECORDING_BYTES if op.get("recordings") else 0)
+    if free is None:
+        free = shutil.disk_usage(folder or Path.home()).free
+    if free - need >= ROOM_SPARE_BYTES:
+        return None
+    return (f"Not enough room on the car computer's card for this package (about {need / 1e9:.1f} GB): choose part of the drive "
+            "in minutes, or leave the recordings out")
 
 
 def support_module():
@@ -1375,8 +1481,12 @@ class SupportJob:
 
     def _work(self, op, pub, cfg):
         out = Path.home() / ".cache" / f"slot17-support-{op['id'][:8]}.zip"
+        team = team_of(op)
         try:
             out.parent.mkdir(parents=True, exist_ok=True)
+            problem = room_problem(op, out.parent)
+            if problem:
+                raise OSError(problem)
             args = ["--out", str(out)]
             if op["choice"] != "quick":
                 args += ["--drive", op["session"]]
@@ -1388,6 +1498,11 @@ class SupportJob:
                         args.append("--recordings")
             self.state = {"state": "building"}
             self.run(args)
+            if team:
+                self._upload_team(out, team)
+                print(f"support package sent to the Slot17 team as {team['code']} ({out.stat().st_size} bytes)", flush=True)
+                pub.ack(op["id"], "done", team["code"])
+                return
             name = f"support-{time.strftime('%Y%m%d-%H%M%SZ', time.gmtime())}-{op['id'][:8]}.zip"
             self._upload(out, name, op, cfg)
             print(f"support package uploaded: {name} ({out.stat().st_size} bytes)", flush=True)
@@ -1442,6 +1557,77 @@ class SupportJob:
                     return
                 offset = int(answer.get("size", 0))      # the server's own count: resumes after a lost piece
 
+    def _team_request(self, method, url, body=None, token="", timeout=TEAM_TIMEOUT_S):
+        parts = urlsplit(url)
+        cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        conn = (self.opener or cls)(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), timeout=timeout)
+        try:
+            conn.request(method, parts.path + (f"?{parts.query}" if parts.query else ""), body,
+                         {"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
+                          "Content-Length": str(len(body or b""))})
+            resp = conn.getresponse()
+            answer = json.loads(resp.read(64 * 1024) or b"{}")
+        finally:
+            conn.close()
+        if resp.status in (400, 403, 404, 413, 429, 507):     # the inbox said no: trying again would not help
+            raise PermissionError(f"the Slot17 team's inbox refused it ({resp.status}): {answer.get('error', '')}")
+        if resp.status != 200:
+            raise OSError(f"the Slot17 team's inbox answered {resp.status}")
+        return answer
+
+    def _upload_team(self, path, team, sleep=time.sleep, clock=time.monotonic):
+        """The package to the team's inbox in pieces, from where the inbox says it got to. Keeps trying while pieces
+        get through; gives up after TEAM_GIVE_UP_S without one (no internet), and waits for the inbox's check."""
+        total = path.stat().st_size
+        if total > TEAM_MAX_BYTES:
+            raise OSError(f"over {TEAM_MAX_BYTES // 1000 ** 3} GB: choose part of the drive in minutes, "
+                          "or leave the recordings out")
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        digest = h.hexdigest()
+        url = f"{TEAM_INBOX.rstrip('/')}/{team['code']}"
+        offset, failures, progress_at = 0, 0, clock()
+        with open(path, "rb") as fh:
+            while True:
+                fh.seek(offset)
+                piece = fh.read(TEAM_PIECE_BYTES)
+                last = offset + len(piece) >= total
+                query = urlencode({"offset": offset, "total": total, **({"sha256": digest} if last else {})})
+                self.state = {"state": "uploading", "sent": offset, "total": total, "to": "team", "code": team["code"]}
+                try:
+                    answer = self._team_request("PUT", f"{url}?{query}", piece, team["token"])
+                except PermissionError:
+                    raise
+                except (OSError, ValueError, http.client.HTTPException) as exc:
+                    failures += 1
+                    if clock() - progress_at > TEAM_GIVE_UP_S:
+                        raise OSError("the car computer could not reach the Slot17 team's inbox for an hour: it needs internet "
+                                      "(Wi-Fi, a hotspot or a 4G stick)") from exc
+                    sleep(min(60, 2 ** min(failures, 6)))
+                    continue
+                failures, progress_at = 0, clock()
+                if answer.get("state") == "failed":
+                    raise OSError(answer.get("problem") or "the Slot17 team's inbox could not keep it")
+                if answer.get("state") in ("checking", "done"):
+                    break
+                offset = int(answer.get("size", 0))      # the inbox's own count: resumes after a lost piece
+        self.state = {"state": "checking", "sent": total, "total": total, "to": "team", "code": team["code"]}
+        waited = clock()
+        while answer.get("state") == "checking":
+            if clock() - waited > TEAM_CHECK_S:
+                return                                   # it has the whole package; the app sees the rest
+            sleep(5)
+            try:
+                answer = self._team_request("GET", url, None, team["token"])
+            except PermissionError:
+                raise
+            except (OSError, ValueError, http.client.HTTPException):
+                continue
+        if answer.get("state") == "failed":
+            raise OSError(answer.get("problem") or "the Slot17 team's inbox could not keep it")
+
 
 def run_support(op, pub, cfg):
     """A support package for the app: checked here as well as on the server, then made in the background."""
@@ -1452,7 +1638,12 @@ def run_support(op, pub, cfg):
     if op.get("choice") not in SUPPORT_CHOICES or (op["choice"] != "quick" and not isinstance(op.get("session"), str)):
         pub.ack(op["id"], "failed", "Unknown package choice")
         return None
-    if not (cfg or {}).get("url"):
+    try:
+        team = team_of(op)
+    except ValueError:
+        pub.ack(op["id"], "failed", "The code for the Slot17 team is not right")
+        return None
+    if team is None and not (cfg or {}).get("url"):
         pub.ack(op["id"], "failed", NO_SERVER + ": make one over SSH with python3 ~/Slot17/p0/support.py")
         return None
     return job.start(op, pub, cfg)

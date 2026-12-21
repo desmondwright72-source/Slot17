@@ -78,7 +78,64 @@ data class DriveRow(
 
 /** "building", or "uploading" with how far it got. */
 @Serializable
-data class SupportProgress(val state: String, val sent: Long? = null, val total: Long? = null)
+data class SupportProgress(
+    val state: String,
+    val sent: Long? = null,
+    val total: Long? = null,
+    /** "team" (1.12): straight to the Slot17 team's inbox under [code]; "checking" is the inbox's last step. */
+    val to: String? = null,
+    val code: String? = null,
+)
+
+/**
+ * The Slot17 team's inbox's answer to a reservation (1.12): the code to quote, the token that adds this phone's files
+ * and the car computer's package to it, and the token that takes it back.
+ */
+@Serializable
+data class TeamReservation(
+    val code: String,
+    @SerialName("upload_token") val uploadToken: String,
+    @SerialName("delete_token") val deleteToken: String,
+    @SerialName("expires_utc") val expires: String? = null,
+)
+
+/** How far a package has come in the team's inbox, as `GET /v2/packages/CODE` says. */
+@Serializable
+data class TeamStatus(val state: String, val size: Long? = null, val total: Long? = null, val problem: String? = null)
+
+/**
+ * A package sent straight to the Slot17 team (1.12), kept on this phone: no server needed. The phone holds the tokens,
+ * so it can show how far the package has come and take it back.
+ */
+@Serializable
+data class TeamTicket(
+    val code: String,
+    @SerialName("upload_token") val uploadToken: String,
+    @SerialName("delete_token") val deleteToken: String,
+    @SerialName("expires_utc") val expires: String? = null,
+    /** When it was asked for, epoch seconds. */
+    val at: Double = 0.0,
+    val choice: String = "",
+    val places: Boolean = false,
+    /** reserved (waiting for the car computer), uploading, checking, done or failed. */
+    val state: String = "reserved",
+    val size: Long = 0,
+    val total: Long? = null,
+    val problem: String? = null,
+) {
+    val finished: Boolean get() = state == "done" || state == "failed"
+
+    fun apply(s: TeamStatus) = copy(state = s.state, size = s.size ?: size, total = s.total ?: total, problem = s.problem)
+
+    /** Past its 30 days the inbox has deleted it. */
+    fun expired(nowEpochS: Double): Boolean =
+        expires?.let { runCatching { java.time.Instant.parse(it).epochSecond < nowEpochS }.getOrNull() } ?: false
+
+    companion object {
+        fun of(r: TeamReservation, at: Double, choice: String, places: Boolean) =
+            TeamTicket(r.code, r.uploadToken, r.deleteToken, r.expires, at, choice, places)
+    }
+}
 
 /** A support package kept on the server, as `GET /api/support` lists it. */
 @Serializable

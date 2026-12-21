@@ -161,35 +161,44 @@ enum SoundKind: String, Codable {
 }
 
 /// When idle radios make a sound. They are not radios in use: a beep on every pulse is what users of other
-/// detectors hear all day, so it is a choice here, and Off stays the default.
+/// detectors hear all day, so it is a choice here, and Off stays the default. From 1.12.0 the car computer decides
+/// which pulse earns a pip (a strong radio newly there, display_publisher's TICK_ rules); "New radio" and "Every
+/// pulse" of 1.11.0 asked for about 150 pips on a 12-minute city drive and are read as Strong new radio.
 enum StandbySound: String, Codable, CaseIterable, Identifiable {
     case off = "Off"
-    case newRadio = "New radio"
-    case everyPulse = "Every pulse"
+    case strongNew = "Strong new radio"
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: value) ?? (["New radio", "Every pulse"].contains(value) ? .strongNew : .off)
+    }
+
+    /// The first car computer software whose `pulse_age_s` marks only the pulses that earn a pip. An older one
+    /// marks every pulse, so the app stays silent for it.
+    static let since = "1.12.0"
+
+    /// The mode to use with this car computer software: Off for an older one, or when it is not known.
+    static func effective(_ chosen: StandbySound, software: String?) -> StandbySound {
+        guard let software, !software.isEmpty, !Updates.isNewer(since, than: software) else { return .off }
+        return chosen
+    }
 }
 
 /// Decides, step by step from the meter rows, when an idle radio sounds. Pure, so tests can drive it.
-/// Every pulse: each time a standby channel's newest pulse is newer than before. New radio: a standby channel not
-/// heard for a minute, more radios on a channel than in the last minute, or a channel's radios getting louder.
+/// The car computer marks each channel's last pulse that earns a pip (`pulse_age_s`): a strong radio newly in the
+/// list, at most once a minute per channel and 12 s apart. A pip when that mark is new.
 struct StandbyTicker {
-    /// What counts as new again after this long.
-    static let newAfter: Double = 60
-    /// Never two pips closer than this: radios on different channels pulse within moments of each other.
+    /// Never two pips closer than this.
     static let minGap: Double = 0.6
-    /// A channel's idle radios count as there while its newest pulse is at most this old (the Pi's STANDBY_S).
+    /// A mark older than this is no news (the Pi's STANDBY_S).
     static let present: Double = 13
-    /// A pulse counts as new when its age is at most this, and this much below the age seen before.
-    /// Simulated with late pushes (10 minutes, up to 1 s of 4G delay): 1,474 pips for 1,470 pulses, where any
-    /// step down of 0.3 s gave 1,812.
-    static let freshAge: Double = 2.0
+    /// A mark counts as new when its age is at most this, and this much below the age seen before. Over Bluetooth
+    /// the whole state comes every 2 s, so a mark can be up to 2 s old when it arrives.
+    static let freshAge: Double = 3.0
     static let newerBy: Double = 1.0
 
     private var lastAge: [Int: Double] = [:]
-    private var seenAt: [Int: Double] = [:]
-    private var most: [Int: (radios: Int, at: Double)] = [:]
-    private var lastTrend: [Int: String] = [:]
-    private var risingAt: [Int: Double] = [:]
     private var pipAt = -Double.infinity
 
     /// True when a pip should play now. Run it at every step, also with the sound off, so that switching it on
@@ -197,32 +206,12 @@ struct StandbyTicker {
     mutating func step(_ rows: [MeterRow], mode: StandbySound, now: Double) -> Bool {
         var due = false
         for row in rows {
-            // Every channel with a pulse lately, standby or in use (6 in 10 of the pulses of 19 December came on a
-            // channel with a match in the last 15 s): its newest pulse decides.
-            guard let age = row.pulseAge ?? (row.standby ? row.age : nil), age <= Self.present else { continue }
+            guard let age = row.pulseAge, age <= Self.present else { continue }
             let ch = row.ch
-            // A new pulse brings the age back near zero. A late push makes an age look up to a second younger than
-            // it is, so only a larger step down to a young age counts.
+            // A late push makes an age look up to a second younger than it is, so only a larger step down counts.
             let newer = age <= Self.freshAge && (lastAge[ch].map { age <= $0 - Self.newerBy } ?? true)
-            let back = now - (seenAt[ch] ?? -.infinity) > Self.newAfter
-            // The most radios this channel had in the last minute.
-            let recent = most[ch].flatMap { now - $0.at <= Self.newAfter ? $0.radios : nil }
-            let more = recent.map { row.radios > $0 } ?? false
-            if row.radios >= (recent ?? 0) { most[ch] = (row.radios, now) }
-            // Getting louder: when it starts, at most once a minute per channel.
-            var louder = false
-            if row.trend == "rising", lastTrend[ch] != "rising", now - (risingAt[ch] ?? -.infinity) > Self.newAfter {
-                risingAt[ch] = now
-                louder = true
-            }
-            lastTrend[ch] = row.trend
-            switch mode {
-            case .off: break
-            case .everyPulse: due = due || newer
-            case .newRadio: due = due || back || more || louder
-            }
+            if mode == .strongNew && newer { due = true }
             lastAge[ch] = age
-            seenAt[ch] = now
         }
         guard due, now - pipAt >= Self.minGap else { return false }
         pipAt = now

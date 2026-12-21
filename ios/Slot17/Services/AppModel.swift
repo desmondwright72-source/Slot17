@@ -60,6 +60,9 @@ final class AppModel: ObservableObject {
             // Remember what the operator changed by hand, so the server's file leaves it alone.
             // (Setting a property inside its own didSet does not call didSet again.)
             if !applyingRemote { settings.overrides.formUnion(AlertSettings.changedKeys(oldValue, settings)) }
+            if settings.standbySound != oldValue.standbySound {
+                note("sound for radios on standby: \(settings.standbySound.rawValue)")
+            }
             JSONStore.save(settings, "settings.json")
             applyAudioSettings()
             location.trackEvery = settings.trackEvery
@@ -128,6 +131,9 @@ final class AppModel: ObservableObject {
     private var demoSeq = 0
     private var demoBeat = 0
     private var standbyTicker = StandbyTicker()
+    /// Standby pips played since the app started, and when the log last said so (once a minute at most, 1.12.0).
+    private var standbyPips = 0
+    private var standbyPipsNoted = -Double.infinity
     private var lastResend = -Double.infinity
     private var lastOpsAt = -Double.infinity
     private var lastHistorySave = Mono.now()
@@ -172,6 +178,7 @@ final class AppModel: ObservableObject {
         support.sendOp = { [weak self] kind, fields, apply in self?.sendOp(kind: kind, fields: fields, update: apply) }
         support.carState = { [weak self] in self?.demo == true ? nil : self?.carStateNow }
         support.phoneFiles = { [weak self] log, places, then in self?.supportPhoneFiles(log: log, places: places, then: then) }
+        support.phoneData = { [weak self] log, places, done in self?.supportPhoneData(log: log, places: places, done: done) }
         support.note = { [weak self] in self?.note($0) }
         client.onStreamEvent = { [weak self] in self?.note($0) }
         client.onUnauthorised = { [weak self] in self?.unauthorised() }
@@ -616,8 +623,16 @@ final class AppModel: ObservableObject {
     private func soundResult(_ result: AudioAlerts.Result) {
         switch result {
         case .played(let kind, let peak):
-            // A standby pip can come every 4 seconds: the log would hold little else.
-            if kind == .standby { return }
+            // Standby pips: a count once a minute at most, not a line each.
+            if kind == .standby {
+                standbyPips += 1
+                let now = Mono.now()
+                if now - standbyPipsNoted >= 60 {
+                    standbyPipsNoted = now
+                    note(String(format: "standby pips played: %d since the app started, peak %.1f dBFS", standbyPips, peak))
+                }
+                return
+            }
             note(String(format: "sound played: %@, peak %.1f dBFS, output %@", kind.rawValue, peak, audio.routeName))
         case .failed(let kind, let why):
             note("PROBLEM sound \(kind.rawValue) \(why)")
@@ -1110,7 +1125,8 @@ final class AppModel: ObservableObject {
         // in the last second keeps the pip back: it must never blur a sound that means more.
         let heard = settings.aircraftSound ? rows : rows.filter { !$0.air }
         let alertJustNow = alerts.prefix(3).contains { $0.sound != nil && Date().timeIntervalSince($0.at) < 1 }
-        if standbyTicker.step(heard, mode: settings.standbySound, now: now), settings.sound, now >= mutedUntil, !alertJustNow {
+        let standbyMode = StandbySound.effective(settings.standbySound, software: carStateNow?.software)
+        if standbyTicker.step(heard, mode: standbyMode, now: now), settings.sound, now >= mutedUntil, !alertJustNow {
             if let refused = audio.play(.standby) { note("standby pip not played: \(refused)") }
         }
         let more = max(0, rows.count - 3)
@@ -1169,6 +1185,8 @@ final class AppModel: ObservableObject {
             ("Audio output", audio.routeName),
             ("Other audio playing", audio.otherAudioPlaying ? "yes" : "no"),
             ("Sounds played", "\(audio.soundsPlayed)"),
+            ("Standby pips played", "\(standbyPips)"),
+            ("Sound for radios on standby", settings.standbySound.rawValue),
             ("Last sound peak", audio.lastPeakDB.map { String(format: "%.1f dBFS", $0) } ?? "-"),
             ("Audio recoveries", "\(audio.recoveries)"),
             ("Times iPhone stopped the app", "\(suspensions)"),
@@ -1616,11 +1634,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Before a support package: this phone's log and, only when asked, the last day's drive data with places go to
-    /// the server, which adds the newest of each to the package. Then `then` asks the car computer.
-    private func supportPhoneFiles(log withLog: Bool, places: Bool, then: @escaping () -> Void) {
-        let placesStep = { [weak self] in
-            guard let self, places else { return then() }
+    /// This phone's log and, only when asked, the last day's drive data with places, as (name in a package, bytes),
+    /// for a support package: to the server, or straight to the Slot17 team's inbox (1.12).
+    private func supportPhoneData(log withLog: Bool, places: Bool, done: @escaping ([(String, Data)]) -> Void) {
+        let placesStep = { [weak self] (files: [(String, Data)]) in
+            guard let self, places else { return done(files) }
             struct DriveData: Encodable {
                 let kind = "slot17-drive-data"
                 let app: String
@@ -1646,21 +1664,34 @@ final class AppModel: ObservableObject {
                 track = Array(track.suffix(track.count / 2))
                 body = encode()
             }
-            guard let body else { return then() }
-            self.client.uploadLog(body) { [weak self] result in
-                if case .failure(let error) = result { self?.note("support package: the drive data did not reach the server: \(error.localizedDescription)") }
-                then()
-            }
+            guard let body else { return done(files) }
+            done(files + [("drive-data-with-places.json", body)])
         }
-        guard withLog else { return placesStep() }
+        guard withLog else { return placesStep([]) }
         let header = (diagnostics.map { "\($0.0): \($0.1)" } + [""]).joined(separator: "\n")
-        log.tail(maxBytes: 900_000) { [weak self] tail in
+        log.tail(maxBytes: 900_000) { tail in
             var body = Data(header.utf8)
             body.append(tail)
-            self?.client.uploadLog(body) { [weak self] result in
-                if case .failure(let error) = result { self?.note("support package: this phone's log did not reach the server: \(error.localizedDescription)") }
-                placesStep()
+            placesStep([("app-log.txt", body)])
+        }
+    }
+
+    /// Before a support package to the server: this phone's files go to the server, which adds the newest of each to
+    /// the package. Then `then` asks the car computer.
+    private func supportPhoneFiles(log withLog: Bool, places: Bool, then: @escaping () -> Void) {
+        supportPhoneData(log: withLog, places: places) { [weak self] files in
+            self?.uploadPhoneFiles(files[...], then: then)
+        }
+    }
+
+    private func uploadPhoneFiles(_ files: ArraySlice<(String, Data)>, then: @escaping () -> Void) {
+        guard let first = files.first else { return then() }
+        client.uploadLog(first.1) { [weak self] result in
+            if case .failure(let error) = result {
+                let what = first.0 == "app-log.txt" ? "this phone's log" : "the drive data"
+                self?.note("support package: \(what) did not reach the server: \(error.localizedDescription)")
             }
+            self?.uploadPhoneFiles(files.dropFirst(), then: then)
         }
     }
 

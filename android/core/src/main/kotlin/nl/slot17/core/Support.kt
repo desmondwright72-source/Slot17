@@ -12,6 +12,9 @@ object SupportWords {
 
     fun choice(key: String): String = choices.firstOrNull { it.first == key }?.second ?: key
 
+    /** The Slot17 team's inbox takes packages up to this size (1.12; 50 MB in one piece before). */
+    const val TEAM_MAX_BYTES = 10_000_000_000L
+
     /** "21 Nov 17:47, 72 min, 37 matches, 2 faults" in this phone's time zone. */
     fun drive(d: DriveRow, zone: ZoneId = ZoneId.systemDefault()): String {
         val start = d.start?.let {
@@ -27,18 +30,42 @@ object SupportWords {
     }
 
     fun size(bytes: Long): String = when {
+        bytes >= 1_000_000_000 -> String.format(Locale.ENGLISH, "%.2f GB", bytes / 1e9)
         bytes >= 1_000_000 -> String.format(Locale.ENGLISH, "%.1f MB", bytes / 1e6)
         else -> "${(bytes + 999) / 1000} KB"
     }
 
     /** What the car computer is doing with a package, or null when nothing is on its way. */
-    fun progress(p: SupportProgress?): String? = when (p?.state) {
-        "building" -> "The car computer is making the package…"
-        "uploading" -> {
-            val total = p.total ?: 0
-            if (total > 0) "Uploading ${size(p.sent ?: 0)} of ${size(total)}…" else "Uploading…"
+    fun progress(p: SupportProgress?): String? {
+        val verb = if (p?.to == "team") "Sending to the Slot17 team" else "Uploading"
+        return when (p?.state) {
+            "building" -> "The car computer is making the package…"
+            "uploading" -> {
+                val total = p.total ?: 0
+                if (total > 0) "$verb ${size(p.sent ?: 0)} of ${size(total)}…" else "$verb…"
+            }
+            "checking" -> "The Slot17 team's inbox is checking it…"
+            else -> null
         }
-        else -> null
+    }
+
+    /** A package sent straight to the team, for its row: how far it has come. */
+    fun ticket(t: TeamTicket, zone: ZoneId = ZoneId.systemDefault()): String = when (t.state) {
+        "reserved" -> "Waiting for the car computer to send it"
+        "uploading" -> {
+            val total = t.total ?: 0
+            if (total > 0) "Arriving: ${size(t.size)} of ${size(total)} (${(t.size.toDouble() / total * 100).toInt()} %)" else "Arriving…"
+        }
+        "checking" -> "Arrived; the inbox is checking it"
+        "done" -> {
+            val until = t.expires?.let {
+                runCatching {
+                    java.time.Instant.parse(it).atZone(zone).format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
+                }.getOrNull()
+            }
+            "With the Slot17 team, ${size(t.size)}" + (until?.let { ". Deleted on $it" } ?: "")
+        }
+        else -> "Did not arrive: ${t.problem ?: "the car computer could not send it"}"
     }
 
     /** A window in minutes after the drive's start, from two fields; null for the whole drive, or why not. */

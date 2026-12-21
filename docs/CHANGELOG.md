@@ -2,6 +2,54 @@
 
 What changed, why, and what was tried and left out. Newest first. Figures come from our own car, receiver and drives; yours will differ.
 
+## 1.12.0: standby shows only strong radios and pips only for a new one; support packages to the team up to 10 GB without a server (21 December 2026)
+
+### Standby
+
+Why: on the first drive with 1.11.0 (21 December, 12 minutes in a city) the operator heard standby pips "every second" and saw no police. The pulses were real radios (each on the network's slot clock to 0.28 ms; a clock fitted on the stronger ones predicted all 54 weak ones), and the phone did play 50 pips. But since 1.10.2 the finder hears about ten times more weak pulses, from radios down the street or kilometres off; "Every pulse" pipped on each (two of the network's slots are 1.006 s apart, so often twice a second), and a violet row stood in the top three for 715 of the 718 seconds, because one pulse kept its row for a minute.
+
+- **A standby row only from 25 dB, from the ordinary search, gone 13 s after its last pulse.** Weaker pulses and pulses found by the follow look keep their radio's train going but change nothing on a screen. On a channel in use (a match in the last 15 s) a pulse never takes the row, and when the pulse is gone the row is the match's own again, with its own level. Replayed on 21 December: a violet row 115 s instead of 715.
+- **The publisher decides the pip:** a channel newly in the pip list with a pulse of 35 dB, or 25 dB after 20 dB from the same radio within three cycles; once a minute per channel, 12 s apart. `pulse_age_s` is now the age of the channel's last pulse that earned one, 999 when none did, so an app of 1.11.0 sounds on these too and never on a row without one. 4 pips on 21 December ("Every pulse" about 150), 37 an hour on 19 December (350).
+- **Sound for radios on standby: Off or Strong new radio** in both apps and the web page; a saved "New radio" or "Every pulse" reads as Strong new radio. Silent with a car computer older than 1.12.0, whose `pulse_age_s` marks every pulse. Over Bluetooth the mark comes with the whole state every 2 s, so a mark up to 3 s old still pips.
+- **The apps log the pips:** a count once a minute at most, every change of the setting, and both in the log's header. 1.11.0 never logged a standby pip, which made the 21 December pips look like they never happened.
+
+Left out: a quiet count of the weaker pulses on the screen; a level that depends on the area. Tests: publisher (rows, 13 s, in use, the pip rule, a drive shaped like 21 December), web page, both phones' tickers and settings.
+
+### Support packages to the team
+
+Why: a support package of one drive with everything in it was 76 MB on 21 December 2026, and the team's inbox took
+50 MB in one request, through the person's own display server only. People without a server could not send one at
+all, and the person had to send it through a file-transfer site instead.
+
+- **The team's inbox** at support.slot17.cloud gets a second way in (v2): the app reserves a code with the
+  person's consent and gets an upload token besides the delete token; the package then comes in pieces of 8 MB (16 MB
+  at most, under Caddy's 60 MB and Cloudflare's 100 MB a request), up to 10 GB, and an interrupted upload resumes from
+  the size the inbox answers. The last piece carries the package's SHA-256, checked in the background with the zip
+  itself; `GET /v2/packages/CODE` with the upload token says how far it is and nothing else. The phone's log and drive
+  data go beside it (`PUT .../phone/NAME`, 8 MB each) and go with it when it is taken back. Limits: 25 codes a day per
+  sender and 300 in all as before, 30 GB a day per sender, 100 GB kept and promised together (`--store-gb`) and 5 GB
+  of the disk always free; a code nothing arrived for goes after a day, a stopped upload after two. v1 stays for
+  display servers up to 1.11.
+- **The Pi** (`display/display_publisher.py`) announces `support_team`. A support request with `team` (the code and
+  upload token, checked on the server and over Bluetooth alike) needs no display server: the Pi makes the package and
+  sends it to the inbox itself, whose address is fixed on the Pi and never taken from the request. It keeps trying
+  while pieces get through and gives up after an hour without one, saying it needs internet; it refuses a package over
+  10 GB, and before making an "everything" package it checks the card has room for it plus 2 GB.
+- **The display server** sends a package it keeps to the team in pieces too (v2), so up to its own 120 MB instead of
+  50 MB, and passes a support request's `team` on to the Pi.
+- **The apps** (iPhone and Android) choose **Slot17 team** or **My server** when there is a server, and always the
+  team without one. After the person agrees they reserve the code, send this phone's files to the inbox, and ask the
+  car computer over Bluetooth or the server. **Sent to the Slot17 team** lists each code with how far the package has
+  come, read from the inbox itself every 5 seconds while one is on its way, and **Take back** deletes it there.
+  The phone keeps the codes and tokens in its own files.
+- The privacy page says 10 GB instead of 50 MB in all eight languages.
+
+Tests: the inbox's v1 and v2 (its own tests, 16), the publisher's direct route, a wrong code on both
+routes, no internet, no room and over 10 GB, and the server's send in pieces (`display/test_app_backend.py`
+SupportPackages, 14; with test_display 196 in all), and the support words on both phones.
+
+Versions: iPhone app 1.12.0. The Android app's part of both (the standby choice, the team without a server) is in the source and comes with its next version; Android app 1.13.0 works with 1.12.0, its standby bars and, over the internet, its standby sound following the new rules.
+
 ## 1.11.0: radios switched on and not talking, one by one; the closest radio keeps its place (20 December 2026)
 
 Why: a radio switched on but not in use is often the first sign of TETRA nearby, and 1.10.x showed it badly. Read

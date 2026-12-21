@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -119,7 +120,8 @@ class AppModel(private val context: Context) {
         carStateAge = { carStateAge }, answered = ::bluetoothAnswers, fileArrived = ::bluetoothFile)
     /** Support packages from the Pi screen (1.5.0). */
     val support = SupportRoute(context, scope, client, sendOp = { kind, fields, apply -> sendOp(kind, fields, apply) },
-        carState = { if (demo) null else carStateNow }, phoneFiles = ::supportPhoneFiles, note = ::note)
+        carState = { if (demo) null else carStateNow }, phoneFiles = ::supportPhoneFiles, note = ::note,
+        phoneData = { withLog, places -> supportPhoneData(withLog, places) })
 
     // What the screens show
     var tab by mutableStateOf(Tab.LIVE)
@@ -219,6 +221,9 @@ class AppModel(private val context: Context) {
     private var driveUploadDoneThisStop = false
     private var mutedUntil = Double.NEGATIVE_INFINITY
     private val standbyTicker = StandbyTicker()
+    /** Standby pips played since the app started, and when the log last said so (once a minute at most, 1.12.0). */
+    private var standbyPips = 0
+    private var standbyPipsNoted = Double.NEGATIVE_INFINITY
     private var lastProbeAt = Double.NEGATIVE_INFINITY
     private var probing = false
     private var lastAuthRetry = Double.NEGATIVE_INFINITY
@@ -260,9 +265,18 @@ class AppModel(private val context: Context) {
 
     init {
         loadPhonePiLogs()
-        // A standby pip can come every 4 seconds: the log would hold little else.
+        // Standby pips: a count once a minute at most, not a line each.
         audio.onPlayed = { kind, peak ->
-            if (kind != SoundKind.STANDBY) note("sound played: ${kind.name.lowercase()}, peak ${Fmt.fixed(peak, 1)} dBFS, output ${audio.routeName}")
+            if (kind != SoundKind.STANDBY) {
+                note("sound played: ${kind.name.lowercase()}, peak ${Fmt.fixed(peak, 1)} dBFS, output ${audio.routeName}")
+            } else {
+                standbyPips++
+                val now = SystemClock.elapsedRealtime() / 1000.0
+                if (now - standbyPipsNoted >= 60) {
+                    standbyPipsNoted = now
+                    note("standby pips played: $standbyPips since the app started, peak ${Fmt.fixed(peak, 1)} dBFS")
+                }
+            }
         }
         location.onChange = { locationStatus = location.statusText }
         location.trackEvery = settings.trackEvery
@@ -481,6 +495,7 @@ class AppModel(private val context: Context) {
         if (new == old) return
         var s = new
         if (!applyingRemote) s = s.copy(overrides = s.overrides + AlertSettings.changedKeys(old, s))
+        if (s.standbySound != old.standbySound) note("sound for radios on standby: ${s.standbySound.title}")
         settings = s
         store.save("settings.json", AlertSettings.serializer(), s)
         applyAudioSettings()
@@ -896,7 +911,8 @@ class AppModel(private val context: Context) {
         // the last second keeps the pip back: it must never blur a sound that means more.
         val heard = if (settings.aircraftSound) rows else rows.filter { !it.air }
         val alertJustNow = alerts.take(3).any { it.sound != null && System.currentTimeMillis() - it.atMs < 1000 }
-        if (standbyTicker.step(heard, settings.standbySound, now) && settings.sound && now >= mutedUntil && !alertJustNow) {
+        val standbyMode = StandbySound.effective(settings.standbySound, carStateNow?.software)
+        if (standbyTicker.step(heard, standbyMode, now) && settings.sound && now >= mutedUntil && !alertJustNow) {
             audio.play(SoundKind.STANDBY)?.let { note("standby pip not played: $it") }
         }
         moreChannels = max(0, rows.size - 3)
@@ -935,6 +951,8 @@ class AppModel(private val context: Context) {
             "Audio output" to audio.routeName,
             "Other audio playing" to if (audio.otherAudioPlaying) "yes" else "no",
             "Sounds played" to "${audio.soundsPlayed}",
+            "Standby pips played" to "$standbyPips",
+            "Sound for radios on standby" to settings.standbySound.title,
             "Last sound peak" to (audio.lastPeakDB?.let { "${Fmt.fixed(it, 1)} dBFS" } ?: "-"),
             "Times Android stopped the app" to "$suspensions",
             "Last silence reason" to engine.lastSilenceReason.ifEmpty { "-" },
@@ -1356,25 +1374,38 @@ class AppModel(private val context: Context) {
      * Before a support package: this phone's log and, only when asked, the last day's drive data with places go to
      * the server, which adds the newest of each to the package. Then [then] asks the car computer.
      */
+    /**
+     * This phone's log and, only when asked, the last day's drive data with places, as (name in a package, bytes), for a
+     * support package: to the server, or straight to the Slot17 team's inbox (1.12).
+     */
+    private fun supportPhoneData(phoneLog: Boolean, places: Boolean): List<Pair<String, ByteArray>> {
+        val files = mutableListOf<Pair<String, ByteArray>>()
+        if (phoneLog) {
+            val header = diagnostics.joinToString("\n") { "${it.first}: ${it.second}" } + "\n\n"
+            files.add("app-log.txt" to header.encodeToByteArray() + log.tail(900_000))
+        }
+        if (places) {
+            val until = System.currentTimeMillis()
+            val from = until - 86_400_000L
+            var track = location.track.filter { it.atMs > from }.sortedBy { it.atMs }
+            val recent = alerts.filter { it.atMs > from }.sortedBy { it.atMs }.takeLast(2000)
+            val marks = sightings.filter { it.seenAtMs > from }
+            var body = DriveData.encode(version, from, until, settings, recent, marks, track)
+            while (body.size > 950_000 && track.size > 10) {           // the newest places, when a day is too much
+                track = track.takeLast(track.size / 2)
+                body = DriveData.encode(version, from, until, settings, recent, marks, track)
+            }
+            files.add("drive-data-with-places.json" to body)
+        }
+        return files
+    }
+
+    /** Before a support package to the server: this phone's files go to the server, which adds the newest of each. */
     private fun supportPhoneFiles(phoneLog: Boolean, places: Boolean, then: () -> Unit) {
         scope.launch {
-            if (phoneLog) {
-                val header = diagnostics.joinToString("\n") { "${it.first}: ${it.second}" } + "\n\n"
-                client.uploadLog(header.encodeToByteArray() + log.tail(900_000))
-                    .onFailure { note("support package: this phone's log did not reach the server: ${it.message}") }
-            }
-            if (places) {
-                val until = System.currentTimeMillis()
-                val from = until - 86_400_000L
-                var track = location.track.filter { it.atMs > from }.sortedBy { it.atMs }
-                val recent = alerts.filter { it.atMs > from }.sortedBy { it.atMs }.takeLast(2000)
-                val marks = sightings.filter { it.seenAtMs > from }
-                var body = DriveData.encode(version, from, until, settings, recent, marks, track)
-                while (body.size > 950_000 && track.size > 10) {           // the newest places, when a day is too much
-                    track = track.takeLast(track.size / 2)
-                    body = DriveData.encode(version, from, until, settings, recent, marks, track)
-                }
-                client.uploadLog(body).onFailure { note("support package: the drive data did not reach the server: ${it.message}") }
+            for ((name, body) in supportPhoneData(phoneLog, places)) {
+                val what = if (name == "app-log.txt") "this phone's log" else "the drive data"
+                client.uploadLog(body).onFailure { note("support package: $what did not reach the server: ${it.message}") }
             }
             then()
         }

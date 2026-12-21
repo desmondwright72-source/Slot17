@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 
 /// The Pi screen's support package card (1.5.0): make one, then share it, send it to the Slot17 team, or delete it.
-/// The route is its own observed object, so its changes redraw this card.
+/// The route is its own observed object, so its changes redraw this card. 1.12: or make it and send it straight to the
+/// Slot17 team, with or without a server, up to 10 GB.
 struct SupportCard: View {
     @ObservedObject var support: SupportRoute
     @State private var choice = "quick"
@@ -15,6 +16,14 @@ struct SupportCard: View {
     @State private var askingPlaces = false
     @State private var sending: SupportPackage?
     @State private var deleting: SupportPackage?
+    /// Straight to the Slot17 team (1.12), or to this person's own server.
+    @State private var toTeam = true
+    @State private var confirmingTeam = false
+    @State private var takingBack: TeamTicket?
+    private let tick = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+
+    private var team: Bool { toTeam || !support.hasServer }
+    private var reason: String? { team ? support.teamUnavailable : support.unavailable }
 
     private var window: Result<[Int]?, SupportWords.WindowProblem> { SupportWords.window(from, to) }
     private var windowBad: Bool { if case .failure = window { return true }; return false }
@@ -41,17 +50,39 @@ struct SupportCard: View {
                 Text("Where you drove is in this package. Share it only with someone you trust.").font(.caption).foregroundColor(Theme.red)
             }
             if windowBad { Text(SupportWords.windowHint).font(.caption).foregroundColor(Theme.red) }
+            if support.hasServer {
+                Picker("Send it to", selection: $toTeam) {
+                    Text("Slot17 team").tag(true)
+                    Text("My server").tag(false)
+                }
+                .pickerStyle(.segmented)
+            }
+            Text(team ? "It goes straight to the Slot17 team, up to 10 GB: the car computer sends it in pieces over its own internet and goes on where it stopped. No server needed."
+                      : "It goes to your server, which keeps the newest three. From there you can share it, or send it to the team.")
+                .font(.caption).foregroundColor(Theme.dim)
+            if team && choice == "everything" && recordings {
+                Text("With recordings it can be gigabytes: best at home on Wi-Fi, after the drive.").font(.caption).foregroundColor(Theme.dim)
+            }
             Button {
-                support.create(choice: choice, session: session, window: windowValue,
-                               recordings: recordings, phoneLog: phoneLog, places: places)
+                if team {
+                    confirmingTeam = true
+                } else {
+                    support.create(choice: choice, session: session, window: windowValue,
+                                   recordings: recordings, phoneLog: phoneLog, places: places)
+                }
             } label: {
-                Label("Create the package", systemImage: "shippingbox")
+                Label(team ? "Create and send to the team" : "Create the package", systemImage: team ? "paperplane" : "shippingbox")
             }
             .buttonStyle(ActionButtonStyle())
-            .disabled(support.unavailable != nil || support.request.busy || windowBad || (choice != "quick" && session == nil))
+            .disabled(reason != nil || support.request.busy || windowBad || (choice != "quick" && session == nil))
             .accessibilityIdentifier("support-create")
             ActionNote(state: support.request)
-            if let reason = support.unavailable { Text(reason).font(.caption).foregroundColor(Theme.dim) }
+            if let reason { Text(reason).font(.caption).foregroundColor(Theme.dim) }
+            if !support.sent.isEmpty {
+                Divider().overlay(Theme.line)
+                Text("Sent to the Slot17 team").font(.subheadline.weight(.semibold)).foregroundColor(Theme.text)
+                ForEach(support.sent) { sentRow($0) }
+            }
             if !support.packages.isEmpty {
                 Divider().overlay(Theme.line)
                 ForEach(support.packages) { packageRow($0) }
@@ -60,7 +91,8 @@ struct SupportCard: View {
             }
             ActionNote(state: support.fileAction)
         }
-        .onAppear { support.refresh() }
+        .onAppear { support.refresh(); support.refreshSent() }
+        .onReceive(tick) { _ in if support.sending { support.refreshSent() } }
         .onChange(of: support.drives) { drives in
             if session == nil || !drives.contains(where: { $0.session == session }) { session = drives.first?.session }
         }
@@ -79,6 +111,22 @@ struct SupportCard: View {
         } message: {
             Text("The package goes to the Slot17 team's inbox at support.slot17.cloud. Only the team can read it, and it is deleted after 30 days, or sooner when you take it back here. You get a code to tell them."
                  + (sending?.withPlaces == true ? " It includes where you drove." : ""))
+        }
+        .alert("Send to the Slot17 team?", isPresented: $confirmingTeam) {
+            Button("I agree, send it") {
+                support.create(choice: choice, session: session, window: windowValue, recordings: recordings,
+                               phoneLog: phoneLog, places: places, toTeam: true)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The car computer makes the package and sends it to the Slot17 team's inbox at support.slot17.cloud, up to 10 GB, over its own internet; this phone's files go there too. Only the team can read it, and it is deleted after 30 days, or sooner when you take it back here. You get a code to tell them."
+                 + (places ? " It includes where you drove." : ""))
+        }
+        .alert("Take it back?", isPresented: Binding(get: { takingBack != nil }, set: { if !$0 { takingBack = nil } })) {
+            Button("Take it back", role: .destructive) { if let t = takingBack { support.takeBack(t) }; takingBack = nil }
+            Button("Cancel", role: .cancel) { takingBack = nil }
+        } message: {
+            Text("It is deleted from the Slot17 team's inbox at once.")
         }
         .alert("Delete this package?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete", role: .destructive) { if let p = deleting { support.delete(p) }; deleting = nil }
@@ -157,9 +205,28 @@ struct SupportCard: View {
             }
             .disabled(support.fileAction.busy)
             if p.teamCode == nil && p.size > SupportWords.teamMaxBytes {
-                Text("Over 50 MB: too big for the Slot17 team's inbox. Share it instead, or make a smaller one.")
+                Text("Over 10 GB: too big for the Slot17 team's inbox. Share it instead, or make a smaller one.")
                     .font(.caption).foregroundColor(Theme.dim)
             }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private func sentRow(_ t: TeamTicket) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(t.code), \(SupportWords.choice(t.choice))\(t.places ? ", with places" : "")")
+                .font(.subheadline.weight(.semibold)).foregroundColor(Theme.text).textSelection(.enabled)
+            Text(SupportWords.ticket(t)).font(.footnote)
+                .foregroundColor(t.state == "done" ? Theme.green : t.state == "failed" ? Theme.red : Theme.dim)
+            HStack(spacing: 8) {
+                if t.state == "failed" {
+                    Button { support.forget(t) } label: { Label("Remove", systemImage: "xmark") }
+                        .buttonStyle(ActionButtonStyle())
+                }
+                Button { takingBack = t } label: { Label("Take back", systemImage: "arrow.uturn.backward") }
+                    .buttonStyle(ActionButtonStyle())
+            }
+            .disabled(support.fileAction.busy)
         }
         .padding(.vertical, 4)
     }
