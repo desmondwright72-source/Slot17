@@ -198,7 +198,8 @@ struct StandbyTicker {
     static let freshAge: Double = 3.0
     static let newerBy: Double = 1.0
 
-    private var lastAge: [Int: Double] = [:]
+    /// Each channel's last mark and when it was seen, to age it by the time since.
+    private var lastAge: [Int: (age: Double, at: Double)] = [:]
     private var pipAt = -Double.infinity
 
     /// True when a pip should play now. Run it at every step, also with the sound off, so that switching it on
@@ -208,10 +209,11 @@ struct StandbyTicker {
         for row in rows {
             guard let age = row.pulseAge, age <= Self.present else { continue }
             let ch = row.ch
-            // A late push makes an age look up to a second younger than it is, so only a larger step down counts.
-            let newer = age <= Self.freshAge && (lastAge[ch].map { age <= $0 - Self.newerBy } ?? true)
+            // A new mark is at least a second younger than the last one aged since it was seen: a late push makes an
+            // age look up to a second younger than it is, and after a gap in the connection the next mark still counts.
+            let newer = age <= Self.freshAge && (lastAge[ch].map { age <= $0.age + (now - $0.at) - Self.newerBy } ?? true)
             if mode == .strongNew && newer { due = true }
-            lastAge[ch] = age
+            lastAge[ch] = (age, now)
         }
         guard due, now - pipAt >= Self.minGap else { return false }
         pipAt = now

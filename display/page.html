@@ -803,8 +803,9 @@
   /* The apps' StandbyTicker: a radio switched on and not talking sounds only if the operator asks for it. From 1.12.0
      the car computer marks each channel's last pulse that earns a pip (pulse_age_s): a strong radio newly in the list,
      at most once a minute per channel and 12 s apart (4 pips on a 12-minute city drive where "Every pulse" asked for
-     about 150). A pip when the mark is new; a late update makes an age look up to a second younger, so only a step of
-     a second down to 3 s or less counts. An older car computer marks every pulse: no pip for it. Never a chime. */
+     about 150). A pip when the mark is new: 3 s old or less and at least a second younger than the last one aged since
+     it was seen (a late update makes an age look up to a second younger; after a gap the next mark still counts). An
+     older car computer marks every pulse: no pip for it. Never a chime. */
   const standbyTick = { lastAge: {}, at: -Infinity };
   function stepStandby(rows) {
     const software = msg?.state?.software;
@@ -817,9 +818,10 @@
       const pa = r.pulse_age_s + elapsed(msg);
       if (pa > 13) continue;
       const ch = r.ch, age = Math.floor(pa * 2) / 2, k = standbyTick;
-      const newer = age <= 3 && (k.lastAge[ch] == null || age <= k.lastAge[ch] - 1);
+      const last = k.lastAge[ch];
+      const newer = age <= 3 && (last == null || age <= last.age + (now - last.at) - 1);
       if (mode === "Strong new radio" && newer) due = true;
-      k.lastAge[ch] = age;
+      k.lastAge[ch] = { age, at: now };
     }
     // A chime, urgent beep or call tone in the last second keeps the tick back.
     if (!due || now - standbyTick.at < 0.6 || !soundAllowed() || audioProblem() || performance.now() - lastAnyBeep < 1000) return;

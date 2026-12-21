@@ -154,7 +154,8 @@ object StandbySoundSerializer : KSerializer<StandbySound> {
  * at most once a minute per channel and 12 s apart. A pip when that mark is new.
  */
 class StandbyTicker {
-    private val lastAge = mutableMapOf<Int, Double>()
+    /** Each channel's last mark and when it was seen, to age it by the time since. */
+    private val lastAge = mutableMapOf<Int, Pair<Double, Double>>()
     private var pipAt = Double.NEGATIVE_INFINITY
 
     /** True when a pip should play now. Run it at every step, also with the sound off. */
@@ -164,10 +165,11 @@ class StandbyTicker {
             val age = row.pulseAge ?: continue
             if (age > PRESENT) continue
             val ch = row.ch
-            // A late push makes an age look up to a second younger than it is, so only a larger step down counts.
-            val newer = age <= FRESH_AGE && (lastAge[ch]?.let { age <= it - NEWER_BY } ?: true)
+            // A new mark is at least a second younger than the last one aged since it was seen: a late push makes an
+            // age look up to a second younger than it is, and after a gap in the connection the next mark still counts.
+            val newer = age <= FRESH_AGE && (lastAge[ch]?.let { (last, at) -> age <= last + (now - at) - NEWER_BY } ?: true)
             if (mode == StandbySound.STRONG_NEW && newer) due = true
-            lastAge[ch] = age
+            lastAge[ch] = age to now
         }
         if (!due || now - pipAt < MIN_GAP) return false
         pipAt = now

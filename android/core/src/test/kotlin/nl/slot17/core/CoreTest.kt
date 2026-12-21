@@ -272,6 +272,14 @@ class StandbyTickerTest {
     }
 
     @Test
+    fun aNewMarkAfterAGapInTheConnectionStillPips() {
+        val t = StandbyTicker()
+        assertTrue(t.step(listOf(marked(mark = 0.5)), StandbySound.STRONG_NEW, 0.0))
+        assertFalse(t.step(listOf(marked(mark = 1.3)), StandbySound.STRONG_NEW, 1.0), "the same mark, a push late")
+        assertTrue(t.step(listOf(marked(mark = 0.5)), StandbySound.STRONG_NEW, 70.0), "nothing heard for 69 s, then its next mark")
+    }
+
+    @Test
     fun switchingTheSoundOnNeverPipsForRadiosAlreadyShown() {
         val t = StandbyTicker()
         assertFalse(t.step(listOf(marked(mark = 0.5)), StandbySound.OFF, 0.0))

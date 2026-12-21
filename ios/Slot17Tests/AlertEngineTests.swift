@@ -314,6 +314,13 @@ final class StandbyTickerTests: XCTestCase {
         XCTAssertFalse(t.step([marked(mark: nil)], mode: .strongNew, now: 90), "no mark at all")
     }
 
+    func testANewMarkAfterAGapInTheConnectionStillPips() {
+        var t = StandbyTicker()
+        XCTAssertTrue(t.step([marked(mark: 0.5)], mode: .strongNew, now: 0))
+        XCTAssertFalse(t.step([marked(mark: 1.3)], mode: .strongNew, now: 1), "the same mark, a push late")
+        XCTAssertTrue(t.step([marked(mark: 0.5)], mode: .strongNew, now: 70), "nothing heard for 69 s, then its next mark")
+    }
+
     func testAMarkOverBluetoothUpToTwoSecondsLateStillPips() {
         var t = StandbyTicker()
         XCTAssertTrue(t.step([marked(mark: 2.6)], mode: .strongNew, now: 0))
