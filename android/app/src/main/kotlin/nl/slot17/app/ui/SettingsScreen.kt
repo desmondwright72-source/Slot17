@@ -301,7 +301,7 @@ private fun BluetoothCard(bt: BluetoothRoute, @Suppress("UNUSED_PARAMETER") nowM
     val setUp = {
         val asked = Build.VERSION.SDK_INT >= 31 &&
             context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-    if (asked) permission.launch(Manifest.permission.BLUETOOTH_CONNECT) else context.findActivity()?.let { bt.startPairing(it) }
+    if (asked) permission.launch(Manifest.permission.BLUETOOTH_CONNECT) else context.findActivity()?.let { bt.startPairing(it) } ?: Unit
 
 
     }
